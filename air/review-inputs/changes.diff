@@ -1,0 +1,1201 @@
+--- a/applications/aht20_once.c
++++ /dev/null
+@@ -1,241 +0,0 @@
+-#include <rtthread.h>
+-#include <rthw.h>
+-#include <finsh.h>
+-#include <stm32f1xx_hal.h>
+-
+-#define AHT20_ADDRESS 0x38U
+-#define AHT20_BUSY 0x80U
+-#define AHT20_READY_MASK 0x18U
+-#define SCL GPIO_PIN_6
+-#define SDA GPIO_PIN_7
+-#define PIN_PAIR (SCL | SDA)
+-#define PAIR_CONFIG_MASK (0xffU << 24)
+-#define PAIR_OPEN_DRAIN (0x66U << 24) /* F1: 2 MHz general-purpose open drain. */
+-#define PAIR_FLOATING_INPUT (0x44U << 24)
+-#define PHASE_US 5U
+-
+-/* This Nano BSP has no I2C device stack. Use only PB6/PB7 and the module's pull-ups. */
+-static void line_set(uint16_t pin, int release)
+-{
+-    HAL_GPIO_WritePin(GPIOB, pin, release ? GPIO_PIN_SET : GPIO_PIN_RESET);
+-}
+-
+-static int line_high(uint16_t pin)
+-{
+-    return HAL_GPIO_ReadPin(GPIOB, pin) == GPIO_PIN_SET;
+-}
+-
+-static int clock_set(int release)
+-{
+-    unsigned int i;
+-    line_set(SCL, release);
+-    for (i = 0; i < 40U; ++i)
+-    {
+-        if (line_high(SCL) == release)
+-        {
+-            /* Hold SDA stable after the confirmed SCL edge, not just the GPIO write. */
+-            rt_hw_us_delay(PHASE_US);
+-            return RT_EOK;
+-        }
+-        rt_hw_us_delay(PHASE_US);
+-    }
+-    return -RT_ETIMEOUT;
+-}
+-
+-/* With SCL low, set/release SDA, clock one bit, sample it, then lower SCL. */
+-static int bit_cycle(int release)
+-{
+-    int value;
+-    int low_result;
+-    line_set(SDA, release);
+-    rt_hw_us_delay(PHASE_US);
+-    value = clock_set(1);
+-    if (value == RT_EOK)
+-        value = line_high(SDA);
+-    low_result = clock_set(0);
+-    return low_result != RT_EOK && value >= 0 ? low_result : value;
+-}
+-
+-static int send_byte(uint8_t value)
+-{
+-    unsigned int bit;
+-    int result;
+-    for (bit = 0x80U; bit != 0; bit >>= 1)
+-    {
+-        result = bit_cycle((value & bit) != 0);
+-        if (result < 0)
+-            return result;
+-    }
+-    result = bit_cycle(1);
+-    return result > 0 ? -RT_EIO : result;
+-}
+-
+-static int receive_byte(uint8_t *value, int last)
+-{
+-    unsigned int i;
+-    uint8_t byte = 0;
+-    int result;
+-    for (i = 0; i < 8U; ++i)
+-    {
+-        result = bit_cycle(1);
+-        if (result < 0)
+-            return result;
+-        byte = (uint8_t)((byte << 1) | result);
+-    }
+-    result = bit_cycle(last);
+-    if (result < 0)
+-        return result;
+-    *value = byte;
+-    return RT_EOK;
+-}
+-
+-/* Exactly one of tx (write) and rx (read) is non-null. */
+-static int transaction(const uint8_t *tx, uint8_t *rx, unsigned int len)
+-{
+-    unsigned int i;
+-    int result;
+-    int stop_result;
+-
+-    line_set(SDA, 1);
+-    result = clock_set(1);
+-    if (result != RT_EOK)
+-        return result;
+-    if (!line_high(SDA))
+-        return -RT_EBUSY;
+-    line_set(SDA, 0); /* START */
+-    rt_hw_us_delay(PHASE_US);
+-    result = clock_set(0);
+-    if (result == RT_EOK)
+-        result = send_byte((uint8_t)((AHT20_ADDRESS << 1) | (rx != RT_NULL)));
+-    for (i = 0; result == RT_EOK && i < len; ++i)
+-        result = rx != RT_NULL ? receive_byte(&rx[i], i + 1U == len) : send_byte(tx[i]);
+-
+-    stop_result = clock_set(0);
+-    if (stop_result == RT_EOK)
+-    {
+-        line_set(SDA, 0);
+-        rt_hw_us_delay(PHASE_US);
+-        stop_result = clock_set(1);
+-    }
+-    line_set(SDA, 1); /* STOP on success; release the bus even if SCL failed. */
+-    line_set(SCL, 1);
+-    rt_hw_us_delay(PHASE_US);
+-    if (result != RT_EOK)
+-        return result;
+-    if (stop_result != RT_EOK)
+-        return stop_result;
+-    return line_high(SDA) ? RT_EOK : -RT_EBUSY;
+-}
+-
+-static uint8_t aht20_crc(const uint8_t *frame)
+-{
+-    uint8_t crc = 0xffU;
+-    unsigned int i, bit;
+-    for (i = 0; i < 6U; ++i)
+-    {
+-        crc ^= frame[i];
+-        for (bit = 0; bit < 8U; ++bit)
+-            crc = (uint8_t)((crc << 1) ^ ((crc & 0x80U) ? 0x31U : 0U));
+-    }
+-    return crc;
+-}
+-
+-static const char *sample_once(uint8_t frame[7])
+-{
+-    static const uint8_t trigger[] = {0xac, 0x33, 0x00};
+-    unsigned int attempt;
+-    uint8_t status;
+-    int result;
+-
+-    if (rt_tick_get() < rt_tick_from_millisecond(100))
+-        rt_thread_mdelay(101); /* Sensor power-up; normally already elapsed by the MSH prompt. */
+-    result = transaction(RT_NULL, &status, 1);
+-    if (result == -RT_EIO)
+-        return "no ACK at 0x38";
+-    if (result != RT_EOK)
+-        return "I2C bus held low";
+-    if ((status & AHT20_READY_MASK) != AHT20_READY_MASK)
+-        return "sensor not calibrated";
+-    if (status & AHT20_BUSY)
+-        return "sensor already busy";
+-
+-    rt_thread_mdelay(11);
+-    if (transaction(trigger, RT_NULL, sizeof(trigger)) != RT_EOK)
+-        return "I2C measurement command failed";
+-    rt_thread_mdelay(81);
+-    for (attempt = 0; attempt < 5U; ++attempt)
+-    {
+-        /* One read transaction per poll: use the status and data in the same frame. */
+-        if (transaction(RT_NULL, frame, 7) != RT_EOK)
+-            return "I2C measurement read failed";
+-        if (!(frame[0] & AHT20_BUSY))
+-        {
+-            if (aht20_crc(frame) != frame[6])
+-                return "CRC mismatch";
+-            if ((frame[0] & AHT20_READY_MASK) != AHT20_READY_MASK)
+-                return "sensor not calibrated";
+-            return RT_NULL;
+-        }
+-        if (attempt + 1U < 5U)
+-            rt_thread_mdelay(6);
+-    }
+-    return "measurement timeout";
+-}
+-
+-static int aht20(int argc, char **argv)
+-{
+-    uint8_t frame[7];
+-    uint32_t old_crl, old_output, gpio_clock;
+-    uint32_t raw_rh, raw_temp;
+-    unsigned int rh_centi, abs_temp;
+-    int temp_centi;
+-    const char *failure;
+-    (void)argv;
+-
+-    if (argc != 1)
+-    {
+-        rt_kprintf("Usage: aht20\n");
+-        return -RT_EINVAL;
+-    }
+-    if (RCC->APB1ENR & RCC_APB1ENR_I2C1EN)
+-    {
+-        rt_kprintf("aht20: I2C1 already enabled\n");
+-        return -RT_EBUSY;
+-    }
+-    gpio_clock = RCC->APB2ENR & RCC_APB2ENR_IOPBEN;
+-    __HAL_RCC_GPIOB_CLK_ENABLE();
+-    old_crl = GPIOB->CRL;
+-    if ((old_crl & PAIR_CONFIG_MASK) != PAIR_FLOATING_INPUT)
+-    {
+-        if (!gpio_clock)
+-            __HAL_RCC_GPIOB_CLK_DISABLE();
+-        rt_kprintf("aht20: PB6/PB7 already configured\n");
+-        return -RT_EBUSY;
+-    }
+-    old_output = GPIOB->ODR;
+-    line_set(PIN_PAIR, 1); /* Preload release before switching to open drain. */
+-    GPIOB->CRL = (old_crl & ~PAIR_CONFIG_MASK) | PAIR_OPEN_DRAIN;
+-    failure = sample_once(frame);
+-    GPIOB->CRL = (GPIOB->CRL & ~PAIR_CONFIG_MASK) | (old_crl & PAIR_CONFIG_MASK);
+-    line_set(SCL, (old_output & SCL) != 0);
+-    line_set(SDA, (old_output & SDA) != 0);
+-    if (!gpio_clock)
+-        __HAL_RCC_GPIOB_CLK_DISABLE();
+-
+-    if (failure != RT_NULL)
+-    {
+-        rt_kprintf("aht20: %s\n", failure);
+-        return -RT_ERROR;
+-    }
+-    raw_rh = ((uint32_t)frame[1] << 12) | ((uint32_t)frame[2] << 4) | (frame[3] >> 4);
+-    raw_temp = ((uint32_t)(frame[3] & 0x0fU) << 16) | ((uint32_t)frame[4] << 8) | frame[5];
+-    /* Use exact power-of-two scaling and round to hundredths without printf floats. */
+-    rh_centi = (unsigned int)(((uint64_t)raw_rh * 10000U + (1U << 19)) >> 20);
+-    temp_centi = (int)(((uint64_t)raw_temp * 20000U + (1U << 19)) >> 20) - 5000;
+-    abs_temp = (unsigned int)(temp_centi < 0 ? -temp_centi : temp_centi);
+-    rt_kprintf("Temperature: %s%u.%02u C, Humidity: %u.%02u %%RH\n",
+-               temp_centi < 0 ? "-" : "", abs_temp / 100U, abs_temp % 100U,
+-               rh_centi / 100U, rh_centi % 100U);
+-    return RT_EOK;
+-}
+-MSH_CMD_EXPORT(aht20, Read ambient temperature and humidity once);
+--- a/applications/sc8_co2_once.c
++++ /dev/null
+@@ -1,191 +0,0 @@
+-#include <rtthread.h>
+-#include <finsh.h>
+-#include <stm32f1xx_hal.h>
+-
+-#define SC8_BAUD 9600U
+-#define SC8_REPLY_SIZE 14U
+-#define SC8_MIN_PPM 400U
+-#define SC8_MAX_PPM 5000U
+-#define SC8_TX_TIMEOUT_MS 30
+-#define SC8_REPLY_TIMEOUT_MS 1000
+-#define SC8_GPIO_MASK (0xffU << 8)
+-#define SC8_GPIO_FREE (0x44U << 8) /* PA2 and PA3 floating inputs before use. */
+-#define SC8_GPIO_UART (0x4aU << 8) /* PA2 2 MHz AF push-pull; PA3 floating RX. */
+-
+-static const uint8_t sc8_request[] = {0x64, 0x69, 0x03, 0x5e, 0x4e};
+-
+-enum sc8_result
+-{
+-    SC8_OK,
+-    SC8_PORT_BUSY,
+-    SC8_PINS_BUSY,
+-    SC8_BAD_CLOCK,
+-    SC8_TX_TIMEOUT,
+-    SC8_RX_TIMEOUT,
+-    SC8_BAD_CRC,
+-};
+-
+-static uint16_t sc8_crc16(const uint8_t *data, unsigned int size)
+-{
+-    uint16_t crc = 0xffffU;
+-    unsigned int i;
+-    while (size-- != 0)
+-    {
+-        crc ^= *data++;
+-        for (i = 0; i < 8U; ++i)
+-            crc = (uint16_t)((crc >> 1) ^ ((crc & 1U) ? 0xa001U : 0U));
+-    }
+-    return crc;
+-}
+-
+-static int tx_ready(uint32_t flag, rt_tick_t started, rt_tick_t timeout)
+-{
+-    do
+-    {
+-        if (USART2->SR & flag)
+-            return 1;
+-    } while ((rt_tick_t)(rt_tick_get() - started) < timeout);
+-    return 0;
+-}
+-
+-static int transmit_query(void)
+-{
+-    const rt_tick_t started = rt_tick_get();
+-    const rt_tick_t timeout = rt_tick_from_millisecond(SC8_TX_TIMEOUT_MS);
+-    unsigned int i;
+-
+-    for (i = 0; i < sizeof(sc8_request); ++i)
+-    {
+-        if (!tx_ready(USART_SR_TXE, started, timeout))
+-            return 0;
+-        USART2->DR = sc8_request[i];
+-    }
+-    return tx_ready(USART_SR_TC, started, timeout);
+-}
+-
+-static enum sc8_result receive_query_reply(unsigned int *ppm)
+-{
+-    uint8_t frame[SC8_REPLY_SIZE];
+-    unsigned int used = 0;
+-    int bad_crc = 0;
+-    const rt_tick_t started = rt_tick_get();
+-    const rt_tick_t timeout = rt_tick_from_millisecond(SC8_REPLY_TIMEOUT_MS);
+-
+-    /* Do not sleep between bytes: F103 has one RX data register, not a FIFO.
+-     * Interrupts and higher-priority RT-Thread work remain enabled. */
+-    while ((rt_tick_t)(rt_tick_get() - started) < timeout)
+-    {
+-        const uint32_t status = USART2->SR;
+-        uint8_t value;
+-        uint16_t expected;
+-        if (!(status & (USART_SR_RXNE | USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE)))
+-            continue;
+-        value = (uint8_t)USART2->DR;
+-        if (status & (USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE))
+-        {
+-            used = 0;
+-            continue;
+-        }
+-        /* A sliding window resynchronizes after partial replies or 42 4D streaming frames. */
+-        if (used == sizeof(frame))
+-        {
+-            rt_memmove(frame, frame + 1, sizeof(frame) - 1U);
+-            --used;
+-        }
+-        frame[used++] = value;
+-        if (used != sizeof(frame) || frame[0] != sc8_request[0] ||
+-            frame[1] != sc8_request[1] || frame[2] != sc8_request[2])
+-            continue;
+-        expected = (uint16_t)((uint16_t)frame[12] | ((uint16_t)frame[13] << 8));
+-        if (sc8_crc16(frame, 12) != expected)
+-        {
+-            bad_crc = 1;
+-            continue;
+-        }
+-        *ppm = (unsigned int)frame[4] | ((unsigned int)frame[5] << 8);
+-        return SC8_OK;
+-    }
+-    return bad_crc ? SC8_BAD_CRC : SC8_RX_TIMEOUT;
+-}
+-
+-static enum sc8_result query_co2(unsigned int *ppm)
+-{
+-    uint32_t crl, brr, old_brr, old_cr1, old_cr2, old_cr3;
+-    enum sc8_result result;
+-
+-    if (RCC->APB1ENR & RCC_APB1ENR_USART2EN)
+-        return SC8_PORT_BUSY;
+-    if ((RCC->APB2ENR & (RCC_APB2ENR_IOPAEN | RCC_APB2ENR_AFIOEN)) !=
+-        (RCC_APB2ENR_IOPAEN | RCC_APB2ENR_AFIOEN))
+-        return SC8_PINS_BUSY;
+-    crl = GPIOA->CRL;
+-    if ((crl & SC8_GPIO_MASK) != SC8_GPIO_FREE || (AFIO->MAPR & AFIO_MAPR_USART2_REMAP))
+-        return SC8_PINS_BUSY;
+-    brr = (HAL_RCC_GetPCLK1Freq() + SC8_BAUD / 2U) / SC8_BAUD;
+-    if (brr < 16U || brr > 0xffffU)
+-        return SC8_BAD_CLOCK;
+-
+-    __HAL_RCC_USART2_CLK_ENABLE();
+-    old_cr1 = USART2->CR1;
+-    if (old_cr1 & USART_CR1_UE)
+-    {
+-        __HAL_RCC_USART2_CLK_DISABLE();
+-        return SC8_PORT_BUSY;
+-    }
+-    old_brr = USART2->BRR;
+-    old_cr2 = USART2->CR2;
+-    old_cr3 = USART2->CR3;
+-    USART2->BRR = brr;
+-    USART2->CR2 = 0;
+-    USART2->CR3 = 0;
+-    (void)USART2->SR;
+-    (void)USART2->DR;
+-    USART2->CR1 = USART_CR1_UE | USART_CR1_RE | USART_CR1_TE;
+-    GPIOA->CRL = (crl & ~SC8_GPIO_MASK) | SC8_GPIO_UART;
+-
+-    result = transmit_query() ? receive_query_reply(ppm) : SC8_TX_TIMEOUT;
+-
+-    GPIOA->CRL = (GPIOA->CRL & ~SC8_GPIO_MASK) | (crl & SC8_GPIO_MASK);
+-    USART2->CR1 = 0;
+-    (void)USART2->SR;
+-    (void)USART2->DR;
+-    USART2->BRR = old_brr;
+-    USART2->CR2 = old_cr2;
+-    USART2->CR3 = old_cr3;
+-    USART2->CR1 = old_cr1;
+-    __HAL_RCC_USART2_CLK_DISABLE();
+-    return result;
+-}
+-
+-static int sc8(int argc, char **argv)
+-{
+-    unsigned int ppm;
+-    enum sc8_result result;
+-    const char *error;
+-    (void)argv;
+-
+-    if (argc != 1)
+-    {
+-        rt_kprintf("Usage: sc8\n");
+-        return -RT_EINVAL;
+-    }
+-    result = query_co2(&ppm);
+-    switch (result)
+-    {
+-    case SC8_OK:
+-        if (ppm < SC8_MIN_PPM || ppm > SC8_MAX_PPM)
+-            rt_kprintf("CO2: %u ppm (outside 400-5000 ppm spec)\n", ppm);
+-        else
+-            rt_kprintf("CO2: %u ppm\n", ppm);
+-        return RT_EOK;
+-    case SC8_PORT_BUSY: error = "USART2 already enabled"; break;
+-    case SC8_PINS_BUSY: error = "PA2/PA3 not available"; break;
+-    case SC8_BAD_CLOCK: error = "invalid USART2 clock"; break;
+-    case SC8_TX_TIMEOUT: error = "transmit timeout"; break;
+-    case SC8_BAD_CRC: error = "bad reply CRC"; break;
+-    default: error = "response timeout"; break;
+-    }
+-    rt_kprintf("sc8: %s\n", error);
+-    return -RT_ERROR;
+-}
+-MSH_CMD_EXPORT(sc8, Query SC8 CO2 concentration once via USART2);
+--- /dev/null
++++ b/applications/drivers/aht20.c
+@@ -0,0 +1,221 @@
++#include <rtthread.h>
++#include <rthw.h>
++#include "aht20.h"
++#include <stm32f1xx_hal.h>
++
++#define AHT20_ADDRESS 0x38U
++#define AHT20_BUSY 0x80U
++#define AHT20_READY_MASK 0x18U
++#define SCL GPIO_PIN_6
++#define SDA GPIO_PIN_7
++#define PIN_PAIR (SCL | SDA)
++#define PAIR_CONFIG_MASK (0xffU << 24)
++#define PAIR_OPEN_DRAIN (0x66U << 24) /* F1: 2 MHz general-purpose open drain. */
++#define PAIR_FLOATING_INPUT (0x44U << 24)
++#define PHASE_US 5U
++
++/* This Nano BSP has no I2C device stack. Use only PB6/PB7 and the module's pull-ups. */
++static void line_set(uint16_t pin, int release)
++{
++    HAL_GPIO_WritePin(GPIOB, pin, release ? GPIO_PIN_SET : GPIO_PIN_RESET);
++}
++
++static int line_high(uint16_t pin)
++{
++    return HAL_GPIO_ReadPin(GPIOB, pin) == GPIO_PIN_SET;
++}
++
++static int clock_set(int release)
++{
++    unsigned int i;
++    line_set(SCL, release);
++    for (i = 0; i < 40U; ++i)
++    {
++        if (line_high(SCL) == release)
++        {
++            /* Hold SDA stable after the confirmed SCL edge, not just the GPIO write. */
++            rt_hw_us_delay(PHASE_US);
++            return RT_EOK;
++        }
++        rt_hw_us_delay(PHASE_US);
++    }
++    return -RT_ETIMEOUT;
++}
++
++/* With SCL low, set/release SDA, clock one bit, sample it, then lower SCL. */
++static int bit_cycle(int release)
++{
++    int value;
++    int low_result;
++    line_set(SDA, release);
++    rt_hw_us_delay(PHASE_US);
++    value = clock_set(1);
++    if (value == RT_EOK)
++        value = line_high(SDA);
++    low_result = clock_set(0);
++    return low_result != RT_EOK && value >= 0 ? low_result : value;
++}
++
++static int send_byte(uint8_t value)
++{
++    unsigned int bit;
++    int result;
++    for (bit = 0x80U; bit != 0; bit >>= 1)
++    {
++        result = bit_cycle((value & bit) != 0);
++        if (result < 0)
++            return result;
++    }
++    result = bit_cycle(1);
++    return result > 0 ? -RT_EIO : result;
++}
++
++static int receive_byte(uint8_t *value, int last)
++{
++    unsigned int i;
++    uint8_t byte = 0;
++    int result;
++    for (i = 0; i < 8U; ++i)
++    {
++        result = bit_cycle(1);
++        if (result < 0)
++            return result;
++        byte = (uint8_t)((byte << 1) | result);
++    }
++    result = bit_cycle(last);
++    if (result < 0)
++        return result;
++    *value = byte;
++    return RT_EOK;
++}
++
++/* Exactly one of tx (write) and rx (read) is non-null. */
++static int transaction(const uint8_t *tx, uint8_t *rx, unsigned int len)
++{
++    unsigned int i;
++    int result;
++    int stop_result;
++
++    line_set(SDA, 1);
++    result = clock_set(1);
++    if (result != RT_EOK)
++        return result;
++    if (!line_high(SDA))
++        return -RT_EBUSY;
++    line_set(SDA, 0); /* START */
++    rt_hw_us_delay(PHASE_US);
++    result = clock_set(0);
++    if (result == RT_EOK)
++        result = send_byte((uint8_t)((AHT20_ADDRESS << 1) | (rx != RT_NULL)));
++    for (i = 0; result == RT_EOK && i < len; ++i)
++        result = rx != RT_NULL ? receive_byte(&rx[i], i + 1U == len) : send_byte(tx[i]);
++
++    stop_result = clock_set(0);
++    if (stop_result == RT_EOK)
++    {
++        line_set(SDA, 0);
++        rt_hw_us_delay(PHASE_US);
++        stop_result = clock_set(1);
++    }
++    line_set(SDA, 1); /* STOP on success; release the bus even if SCL failed. */
++    line_set(SCL, 1);
++    rt_hw_us_delay(PHASE_US);
++    if (result != RT_EOK)
++        return result;
++    if (stop_result != RT_EOK)
++        return stop_result;
++    return line_high(SDA) ? RT_EOK : -RT_EBUSY;
++}
++
++static uint8_t aht20_crc(const uint8_t *frame)
++{
++    uint8_t crc = 0xffU;
++    unsigned int i, bit;
++    for (i = 0; i < 6U; ++i)
++    {
++        crc ^= frame[i];
++        for (bit = 0; bit < 8U; ++bit)
++            crc = (uint8_t)((crc << 1) ^ ((crc & 0x80U) ? 0x31U : 0U));
++    }
++    return crc;
++}
++
++static const char *sample_once(uint8_t frame[7])
++{
++    static const uint8_t trigger[] = {0xac, 0x33, 0x00};
++    unsigned int attempt;
++    uint8_t status;
++    int result;
++
++    if (rt_tick_get() < rt_tick_from_millisecond(100))
++        rt_thread_mdelay(101); /* Sensor power-up; normally already elapsed by the MSH prompt. */
++    result = transaction(RT_NULL, &status, 1);
++    if (result == -RT_EIO)
++        return "no ACK at 0x38";
++    if (result != RT_EOK)
++        return "I2C bus held low";
++    if ((status & AHT20_READY_MASK) != AHT20_READY_MASK)
++        return "sensor not calibrated";
++    if (status & AHT20_BUSY)
++        return "sensor already busy";
++
++    rt_thread_mdelay(11);
++    if (transaction(trigger, RT_NULL, sizeof(trigger)) != RT_EOK)
++        return "I2C measurement command failed";
++    rt_thread_mdelay(81);
++    for (attempt = 0; attempt < 5U; ++attempt)
++    {
++        /* One read transaction per poll: use the status and data in the same frame. */
++        if (transaction(RT_NULL, frame, 7) != RT_EOK)
++            return "I2C measurement read failed";
++        if (!(frame[0] & AHT20_BUSY))
++        {
++            if (aht20_crc(frame) != frame[6])
++                return "CRC mismatch";
++            if ((frame[0] & AHT20_READY_MASK) != AHT20_READY_MASK)
++                return "sensor not calibrated";
++            return RT_NULL;
++        }
++        if (attempt + 1U < 5U)
++            rt_thread_mdelay(6);
++    }
++    return "measurement timeout";
++}
++
++const char *aht20_read(struct aht20_reading *reading)
++{
++    uint8_t frame[7];
++    uint32_t old_crl, old_output, gpio_clock;
++    uint32_t raw_rh, raw_temp;
++    const char *failure;
++
++    if (RCC->APB1ENR & RCC_APB1ENR_I2C1EN)
++        return "I2C1 already enabled";
++    gpio_clock = RCC->APB2ENR & RCC_APB2ENR_IOPBEN;
++    __HAL_RCC_GPIOB_CLK_ENABLE();
++    old_crl = GPIOB->CRL;
++    if ((old_crl & PAIR_CONFIG_MASK) != PAIR_FLOATING_INPUT)
++    {
++        if (!gpio_clock)
++            __HAL_RCC_GPIOB_CLK_DISABLE();
++        return "PB6/PB7 already configured";
++    }
++    old_output = GPIOB->ODR;
++    line_set(PIN_PAIR, 1); /* Preload release before switching to open drain. */
++    GPIOB->CRL = (old_crl & ~PAIR_CONFIG_MASK) | PAIR_OPEN_DRAIN;
++    failure = sample_once(frame);
++    GPIOB->CRL = (GPIOB->CRL & ~PAIR_CONFIG_MASK) | (old_crl & PAIR_CONFIG_MASK);
++    line_set(SCL, (old_output & SCL) != 0);
++    line_set(SDA, (old_output & SDA) != 0);
++    if (!gpio_clock)
++        __HAL_RCC_GPIOB_CLK_DISABLE();
++
++    if (failure != RT_NULL)
++        return failure;
++    raw_rh = ((uint32_t)frame[1] << 12) | ((uint32_t)frame[2] << 4) | (frame[3] >> 4);
++    raw_temp = ((uint32_t)(frame[3] & 0x0fU) << 16) | ((uint32_t)frame[4] << 8) | frame[5];
++    /* Use exact power-of-two scaling and round to hundredths. */
++    reading->rh_centi = (unsigned int)(((uint64_t)raw_rh * 10000U + (1U << 19)) >> 20);
++    reading->temp_centi = (int)(((uint64_t)raw_temp * 20000U + (1U << 19)) >> 20) - 5000;
++    return RT_NULL;
++}
+--- /dev/null
++++ b/applications/drivers/sc8.c
+@@ -0,0 +1,170 @@
++#include <rtthread.h>
++#include "sc8.h"
++#include <stm32f1xx_hal.h>
++
++#define SC8_BAUD 9600U
++#define SC8_REPLY_SIZE 14U
++#define SC8_TX_TIMEOUT_MS 30
++#define SC8_REPLY_TIMEOUT_MS 1000
++#define SC8_GPIO_MASK (0xffU << 8)
++#define SC8_GPIO_FREE (0x44U << 8) /* PA2 and PA3 floating inputs before use. */
++#define SC8_GPIO_UART (0x4aU << 8) /* PA2 2 MHz AF push-pull; PA3 floating RX. */
++
++static const uint8_t sc8_request[] = {0x64, 0x69, 0x03, 0x5e, 0x4e};
++
++enum sc8_result
++{
++    SC8_OK,
++    SC8_PORT_BUSY,
++    SC8_PINS_BUSY,
++    SC8_BAD_CLOCK,
++    SC8_TX_TIMEOUT,
++    SC8_RX_TIMEOUT,
++    SC8_BAD_CRC,
++};
++
++static uint16_t sc8_crc16(const uint8_t *data, unsigned int size)
++{
++    uint16_t crc = 0xffffU;
++    unsigned int i;
++    while (size-- != 0)
++    {
++        crc ^= *data++;
++        for (i = 0; i < 8U; ++i)
++            crc = (uint16_t)((crc >> 1) ^ ((crc & 1U) ? 0xa001U : 0U));
++    }
++    return crc;
++}
++
++static int tx_ready(uint32_t flag, rt_tick_t started, rt_tick_t timeout)
++{
++    do
++    {
++        if (USART2->SR & flag)
++            return 1;
++    } while ((rt_tick_t)(rt_tick_get() - started) < timeout);
++    return 0;
++}
++
++static int transmit_query(void)
++{
++    const rt_tick_t started = rt_tick_get();
++    const rt_tick_t timeout = rt_tick_from_millisecond(SC8_TX_TIMEOUT_MS);
++    unsigned int i;
++
++    for (i = 0; i < sizeof(sc8_request); ++i)
++    {
++        if (!tx_ready(USART_SR_TXE, started, timeout))
++            return 0;
++        USART2->DR = sc8_request[i];
++    }
++    return tx_ready(USART_SR_TC, started, timeout);
++}
++
++static enum sc8_result receive_query_reply(unsigned int *ppm)
++{
++    uint8_t frame[SC8_REPLY_SIZE];
++    unsigned int used = 0;
++    int bad_crc = 0;
++    const rt_tick_t started = rt_tick_get();
++    const rt_tick_t timeout = rt_tick_from_millisecond(SC8_REPLY_TIMEOUT_MS);
++
++    /* Do not sleep between bytes: F103 has one RX data register, not a FIFO.
++     * Interrupts and higher-priority RT-Thread work remain enabled. */
++    while ((rt_tick_t)(rt_tick_get() - started) < timeout)
++    {
++        const uint32_t status = USART2->SR;
++        uint8_t value;
++        uint16_t expected;
++        if (!(status & (USART_SR_RXNE | USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE)))
++            continue;
++        value = (uint8_t)USART2->DR;
++        if (status & (USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE))
++        {
++            used = 0;
++            continue;
++        }
++        /* A sliding window resynchronizes after partial replies or 42 4D streaming frames. */
++        if (used == sizeof(frame))
++        {
++            rt_memmove(frame, frame + 1, sizeof(frame) - 1U);
++            --used;
++        }
++        frame[used++] = value;
++        if (used != sizeof(frame) || frame[0] != sc8_request[0] ||
++            frame[1] != sc8_request[1] || frame[2] != sc8_request[2])
++            continue;
++        expected = (uint16_t)((uint16_t)frame[12] | ((uint16_t)frame[13] << 8));
++        if (sc8_crc16(frame, 12) != expected)
++        {
++            bad_crc = 1;
++            continue;
++        }
++        *ppm = (unsigned int)frame[4] | ((unsigned int)frame[5] << 8);
++        return SC8_OK;
++    }
++    return bad_crc ? SC8_BAD_CRC : SC8_RX_TIMEOUT;
++}
++
++static enum sc8_result query_co2(unsigned int *ppm)
++{
++    uint32_t crl, brr, old_brr, old_cr1, old_cr2, old_cr3;
++    enum sc8_result result;
++
++    if (RCC->APB1ENR & RCC_APB1ENR_USART2EN)
++        return SC8_PORT_BUSY;
++    if ((RCC->APB2ENR & (RCC_APB2ENR_IOPAEN | RCC_APB2ENR_AFIOEN)) !=
++        (RCC_APB2ENR_IOPAEN | RCC_APB2ENR_AFIOEN))
++        return SC8_PINS_BUSY;
++    crl = GPIOA->CRL;
++    if ((crl & SC8_GPIO_MASK) != SC8_GPIO_FREE || (AFIO->MAPR & AFIO_MAPR_USART2_REMAP))
++        return SC8_PINS_BUSY;
++    brr = (HAL_RCC_GetPCLK1Freq() + SC8_BAUD / 2U) / SC8_BAUD;
++    if (brr < 16U || brr > 0xffffU)
++        return SC8_BAD_CLOCK;
++
++    __HAL_RCC_USART2_CLK_ENABLE();
++    old_cr1 = USART2->CR1;
++    if (old_cr1 & USART_CR1_UE)
++    {
++        __HAL_RCC_USART2_CLK_DISABLE();
++        return SC8_PORT_BUSY;
++    }
++    old_brr = USART2->BRR;
++    old_cr2 = USART2->CR2;
++    old_cr3 = USART2->CR3;
++    USART2->BRR = brr;
++    USART2->CR2 = 0;
++    USART2->CR3 = 0;
++    (void)USART2->SR;
++    (void)USART2->DR;
++    USART2->CR1 = USART_CR1_UE | USART_CR1_RE | USART_CR1_TE;
++    GPIOA->CRL = (crl & ~SC8_GPIO_MASK) | SC8_GPIO_UART;
++
++    result = transmit_query() ? receive_query_reply(ppm) : SC8_TX_TIMEOUT;
++
++    GPIOA->CRL = (GPIOA->CRL & ~SC8_GPIO_MASK) | (crl & SC8_GPIO_MASK);
++    USART2->CR1 = 0;
++    (void)USART2->SR;
++    (void)USART2->DR;
++    USART2->BRR = old_brr;
++    USART2->CR2 = old_cr2;
++    USART2->CR3 = old_cr3;
++    USART2->CR1 = old_cr1;
++    __HAL_RCC_USART2_CLK_DISABLE();
++    return result;
++}
++
++const char *sc8_read_ppm(unsigned int *ppm)
++{
++    switch (query_co2(ppm))
++    {
++    case SC8_OK: return RT_NULL;
++    case SC8_PORT_BUSY: return "USART2 already enabled";
++    case SC8_PINS_BUSY: return "PA2/PA3 not available";
++    case SC8_BAD_CLOCK: return "invalid USART2 clock";
++    case SC8_TX_TIMEOUT: return "transmit timeout";
++    case SC8_BAD_CRC: return "bad reply CRC";
++    default: return "response timeout";
++    }
++}
+--- /dev/null
++++ b/applications/drivers/aht20.h
+@@ -0,0 +1,21 @@
++/*
++ * Copyright (c) 2026, Blue Pill contributors
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * Change Logs:
++ * Date           Author       Notes
++ * 2026-12-01     Hermes Agent Add the air command.
++ */
++#ifndef __BLUE_PILL_AHT20_H__
++#define __BLUE_PILL_AHT20_H__
++
++struct aht20_reading
++{
++    int temp_centi;            /* Hundredths of a degree Celsius. */
++    unsigned int rh_centi;     /* Hundredths of a percent RH. */
++};
++
++/* Thread context, exclusive PB6/PB7 use. Returns NULL on success, static error otherwise. */
++const char *aht20_read(struct aht20_reading *reading);
++
++#endif
+--- /dev/null
++++ b/applications/drivers/sc8.h
+@@ -0,0 +1,19 @@
++/*
++ * Copyright (c) 2026, Blue Pill contributors
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * Change Logs:
++ * Date           Author       Notes
++ * 2026-12-01     Hermes Agent Add the air command.
++ */
++#ifndef __BLUE_PILL_SC8_H__
++#define __BLUE_PILL_SC8_H__
++
++#define SC8_MIN_PPM 400U
++#define SC8_MAX_PPM 5000U
++
++/* Thread context, exclusive USART2 use. Returns NULL on success, static error otherwise.
++ * The first query stops the module's unsolicited UART output until sensor power cycle. */
++const char *sc8_read_ppm(unsigned int *ppm);
++
++#endif
+--- /dev/null
++++ b/applications/environment/env_classify.c
+@@ -0,0 +1,38 @@
++#include "env_classify.h"
++
++static const struct env_band temperature[] = {
++    {0, "Cold"}, {16, "Slightly cool"}, {20, "Comfortable"},
++    {24, "Slightly warm"}, {26, "Warm"}, {28, "Hot"},
++};
++static const struct env_band humidity[] = {
++    {0, "Extremely dry"}, {20, "Very dry"}, {30, "Slightly dry"},
++    {40, "Comfortable"}, {60, "Slightly humid"}, {70, "Humid"},
++};
++static const struct env_band co2[] = {
++    {0, "Excellent"}, {600, "Good"}, {800, "Acceptable"},
++    {1000, "Poor"}, {1500, "Very poor"}, {2000, "Bad"}, {3000, "Severe"},
++};
++
++const struct env_band *env_bands(enum env_metric metric, size_t *count)
++{
++    switch (metric)
++    {
++    case ENV_TEMPERATURE: *count = sizeof(temperature) / sizeof(*temperature); return temperature;
++    case ENV_HUMIDITY: *count = sizeof(humidity) / sizeof(*humidity); return humidity;
++    case ENV_CO2: *count = sizeof(co2) / sizeof(*co2); return co2;
++    }
++    *count = 0;
++    return NULL;
++}
++
++const char *env_classify(enum env_metric metric, int reading)
++{
++    size_t count;
++    const struct env_band *bands = env_bands(metric, &count);
++    int scale = metric == ENV_CO2 ? 1 : 100;
++    if (count == 0)
++        return NULL;
++    while (--count != 0 && reading < bands[count].min * scale)
++        ;
++    return bands[count].label;
++}
+--- /dev/null
++++ b/applications/environment/env_classify.h
+@@ -0,0 +1,27 @@
++/*
++ * Copyright (c) 2026, Blue Pill contributors
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * Change Logs:
++ * Date           Author       Notes
++ * 2026-12-01     Hermes Agent Add the air command.
++ */
++#ifndef __BLUE_PILL_ENV_CLASSIFY_H__
++#define __BLUE_PILL_ENV_CLASSIFY_H__
++
++#include <stddef.h>
++
++enum env_metric { ENV_TEMPERATURE, ENV_HUMIDITY, ENV_CO2 };
++
++struct env_band
++{
++    int min; /* Inclusive lower bound in the displayed unit; ignored for the first band. */
++    const char *label;
++};
++
++/* Call with hundredths for temperature and humidity, and integer ppm for CO2.
++ * Classifying displayed precision ensures a number and its rating agree at a boundary. */
++const char *env_classify(enum env_metric metric, int reading);
++const struct env_band *env_bands(enum env_metric metric, size_t *count);
++
++#endif
+--- /dev/null
++++ b/applications/environment/env_service.c
+@@ -0,0 +1,10 @@
++#include "env_service.h"
++#include "drivers/sc8.h"
++
++struct env_sample env_sample_once(void)
++{
++    struct env_sample sample = {0};
++    sample.aht20_error = aht20_read(&sample.climate);
++    sample.sc8_error = sc8_read_ppm(&sample.co2_ppm);
++    return sample;
++}
+--- /dev/null
++++ b/applications/environment/env_service.h
+@@ -0,0 +1,26 @@
++/*
++ * Copyright (c) 2026, Blue Pill contributors
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * Change Logs:
++ * Date           Author       Notes
++ * 2026-12-01     Hermes Agent Add the air command.
++ */
++#ifndef __BLUE_PILL_ENV_SERVICE_H__
++#define __BLUE_PILL_ENV_SERVICE_H__
++
++#include "drivers/aht20.h"
++
++struct env_sample
++{
++    struct aht20_reading climate;
++    unsigned int co2_ppm;
++    const char *aht20_error;
++    const char *sc8_error;
++};
++
++/* Take one fresh reading from each sensor, even if the other fails. A value is
++ * valid only when that sensor's error is NULL. Caller serializes sampling. */
++struct env_sample env_sample_once(void);
++
++#endif
+--- /dev/null
++++ b/applications/commands/env_cmd.c
+@@ -0,0 +1,165 @@
++#include <finsh.h>
++#include <rtthread.h>
++#ifdef BSP_NANO_ST_USB_CDC
++#include "st_cdc_console.h"
++#endif
++#include "drivers/sc8.h"
++#include "environment/env_classify.h"
++#include "environment/env_service.h"
++
++#define AIR_WATCH_INTERVAL_MS 5000
++#define CTRL_C 3
++#define AIR_PARTIAL_READING 1  /* Preserve the report without FinSH's negative-status footer. */
++
++/* The Nano board console polls the active USB CDC or USART1 input. */
++extern signed char rt_hw_console_getchar(void);
++
++static void format_centi(char text[12], int value)
++{
++    unsigned int magnitude = value < 0 ? 0U - (unsigned int)value : (unsigned int)value;
++    rt_snprintf(text, 12, "%s%u.%02u", value < 0 ? "-" : "", magnitude / 100U, magnitude % 100U);
++}
++
++static void print_co2(const struct env_sample *sample, int rated)
++{
++    const char *warning = "";
++    if (sample->sc8_error)
++    {
++        if (rated)
++            rt_kprintf("CO2: unavailable (sc8: %s)\n", sample->sc8_error);
++        else
++            rt_kprintf("sc8: %s\n", sample->sc8_error);
++        return;
++    }
++    if (sample->co2_ppm < SC8_MIN_PPM || sample->co2_ppm > SC8_MAX_PPM)
++        warning = " (outside 400-5000 ppm spec)";
++    if (rated)
++        rt_kprintf("CO2: %u ppm, %s%s\n", sample->co2_ppm, env_classify(ENV_CO2, (int)sample->co2_ppm), warning);
++    else
++        rt_kprintf("CO2: %u ppm%s\n", sample->co2_ppm, warning);
++}
++
++static void print_sample(const struct env_sample *sample, int rated)
++{
++    char temp[12], rh[12];
++    if (!rated)
++        rt_kprintf("\naht20:\n");
++    if (sample->aht20_error)
++    {
++        if (rated)
++            rt_kprintf("Temperature: unavailable (aht20: %s)\nHumidity: unavailable\n", sample->aht20_error);
++        else
++            rt_kprintf("aht20: %s\n", sample->aht20_error);
++    }
++    else
++    {
++        format_centi(temp, sample->climate.temp_centi);
++        format_centi(rh, (int)sample->climate.rh_centi);
++        if (rated)
++        {
++            rt_kprintf("Temperature: %s C, %s\n", temp, env_classify(ENV_TEMPERATURE, sample->climate.temp_centi));
++            rt_kprintf("Humidity: %s %%RH, %s\n", rh, env_classify(ENV_HUMIDITY, (int)sample->climate.rh_centi));
++        }
++        else
++            rt_kprintf("Temperature: %s C, Humidity: %s %%RH\n", temp, rh);
++    }
++    if (!rated)
++        rt_kprintf("\nsc8:\n");
++    print_co2(sample, rated);
++}
++
++static void print_bands(enum env_metric metric, const char *heading)
++{
++    size_t i, count;
++    char range[24];
++    const struct env_band *bands = env_bands(metric, &count);
++
++    rt_kprintf("%s:\n", heading);
++    for (i = 0; i < count; i++)
++    {
++        if (i == 0)
++            rt_snprintf(range, sizeof(range), "< %d", bands[i + 1].min);
++        else if (i + 1 == count)
++            rt_snprintf(range, sizeof(range), ">= %d", bands[i].min);
++        else
++            rt_snprintf(range, sizeof(range), "%d - %d", bands[i].min, bands[i + 1].min);
++        rt_kprintf("    %-14s%s\n", range, bands[i].label);
++    }
++}
++
++static void print_classification(void)
++{
++    print_bands(ENV_TEMPERATURE, "Temperature (C)");
++    rt_kprintf("\n");
++    print_bands(ENV_HUMIDITY, "Humidity (%RH)");
++    rt_kprintf("\n");
++    print_bands(ENV_CO2, "CO2 (ppm)");
++    rt_kprintf("\nRanges include the lower bound and exclude the upper bound.\n");
++}
++
++static void print_help(void)
++{
++    rt_kprintf("Usage: air [--sensor | --classify | --watch | --help]\n");
++    rt_kprintf("  air             Read and rate temperature, humidity and CO2 once\n");
++    rt_kprintf("  air --sensor    Read each sensor once without ratings\n");
++    rt_kprintf("  air --classify  Show rating thresholds without reading sensors\n");
++    rt_kprintf("  air --watch     Sample every 5 seconds (elapsed); Ctrl+C to stop\n");
++    rt_kprintf("  air --help      Show this help\n");
++}
++
++static void watch(void)
++{
++    rt_tick_t last = rt_tick_get();
++    rt_uint64_t elapsed = 0;
++    const rt_tick_t interval = rt_tick_from_millisecond(AIR_WATCH_INTERVAL_MS);
++
++    for (;;)
++    {
++        unsigned int seconds;
++        struct env_sample sample;
++        rt_tick_t started = rt_tick_get();
++        elapsed += (rt_tick_t)(started - last);
++        last = started;
++        seconds = (unsigned int)(elapsed / RT_TICK_PER_SECOND);
++        sample = env_sample_once();
++        rt_kprintf("===========elapsed %02u:%02u:%02u===========\n", seconds / 3600U, (seconds / 60U) % 60U, seconds % 60U);
++        print_sample(&sample, 1);
++        /* Each read is bounded. Poll between samples, without a second shell reader. */
++        do
++        {
++#ifdef BSP_NANO_ST_USB_CDC
++            /* FinSH owns the RX reset; let it resume after a transport change. */
++            if (bluepill_st_cdc_handoff_pending())
++                return;
++#endif
++            if (rt_hw_console_getchar() == CTRL_C)
++            {
++                rt_kprintf("air: watch stopped\n");
++                return;
++            }
++        } while ((rt_tick_t)(rt_tick_get() - started) < interval);
++    }
++}
++
++static int air(int argc, char **argv)
++{
++    if (argc == 1 || (argc == 2 && rt_strcmp(argv[1], "--sensor") == 0))
++    {
++        const struct env_sample sample = env_sample_once();
++        print_sample(&sample, argc == 1);
++        return sample.aht20_error || sample.sc8_error ? AIR_PARTIAL_READING : RT_EOK;
++    }
++    if (argc == 2 && rt_strcmp(argv[1], "--classify") == 0)
++        print_classification();
++    else if (argc == 2 && rt_strcmp(argv[1], "--watch") == 0)
++        watch();
++    else if (argc == 2 && rt_strcmp(argv[1], "--help") == 0)
++        print_help();
++    else
++    {
++        print_help();
++        return -RT_EINVAL;
++    }
++    return RT_EOK;
++}
++MSH_CMD_EXPORT(air, Read and rate ambient air or watch continuously);
+--- a/applications/SConscript
++++ b/applications/SConscript
+@@ -2,7 +2,7 @@
+ import os
+ 
+ cwd = GetCurrentDir()
+-src = Glob('*.c')
++src = Glob('*.c') + Glob('drivers/*.c') + Glob('environment/*.c') + Glob('commands/*.c')
+ CPPPATH = [cwd]
+ 
+ if GetDepend(['PKG_USING_RTDUINO']) and not GetDepend(['RTDUINO_NO_SETUP_LOOP']):
+--- a/st_usb_cdc/st_cdc_console.c
++++ b/st_usb_cdc/st_cdc_console.c
+@@ -193,6 +193,14 @@
+     return result;
+ }
+ 
++bool bluepill_st_cdc_handoff_pending(void)
++{
++    rt_base_t key = rt_hw_interrupt_disable();
++    bool pending = handoff;
++    rt_hw_interrupt_enable(key);
++    return pending;
++}
++
+ int rt_hw_console_take_rx_reset(void)
+ {
+     rt_base_t key = rt_hw_interrupt_disable();
+--- a/st_usb_cdc/st_cdc_console.h
++++ b/st_usb_cdc/st_cdc_console.h
+@@ -17,6 +17,8 @@
+ };
+ 
+ int bluepill_st_cdc_console_poll(void);
++/* Long-running shell commands may yield without consuming FinSH's RX reset. */
++bool bluepill_st_cdc_handoff_pending(void);
+ int rt_hw_console_take_rx_reset(void);
+ void bluepill_st_uart_discard_rx(void);
+ bool bluepill_st_cdc_console_output(const char *str);

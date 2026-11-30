@@ -1,0 +1,12 @@
+from building import *
+import os
+
+cwd = GetCurrentDir()
+hal = os.path.normpath(os.path.join(cwd, '..', '..', 'packages', 'stm32f1_hal_driver-latest'))
+# Compile the pinned HAL I2C unit for this command only. Do not enable the full
+# RT-Thread I2C stack or edit the vendored HAL package manifest.
+group = DefineGroup('Blue Pill hardware AHT20',
+                    ['aht20_hw.c', File(os.path.join(hal, 'Src', 'stm32f1xx_hal_i2c.c'))],
+                    depend=[''], CPPPATH=[os.path.join(hal, 'Inc')],
+                    LOCAL_CPPDEFINES=['HAL_I2C_MODULE_ENABLED'])
+Return('group')

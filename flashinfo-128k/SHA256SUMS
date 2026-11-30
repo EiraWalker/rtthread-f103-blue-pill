@@ -1,0 +1,4 @@
+d7a8bbcab98e6c2b1abf9fee4dd471900c4e3fc04b8cd03cc6a0558d0c2043f0 *rtthread-nano-msh-stm32f103c8-st-cdc-flashinfo-128k.bin
+66c49b6f6b029bdfb44fd2dc28805228f77677ca737787512e9ba19968ab4533 *rtthread-nano-msh-stm32f103c8-st-cdc-flashinfo-128k.elf
+d72248bf92a6154dd767206b935bbd0e5b51ccbda81ebd97f194755e1e41f45d *link.lds
+b3419280ff04d39fdb03eaf4a6890f66a90c1292f36af4a9b8e20e10709a4392 *capacity-verification.json

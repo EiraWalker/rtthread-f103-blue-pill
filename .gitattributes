@@ -1,0 +1,4 @@
+# Preserve the local source bytes recorded in the release manifests.
+* -text
+*.bin binary
+*.elf binary

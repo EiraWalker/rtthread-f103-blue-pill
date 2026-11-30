@@ -1,0 +1,35 @@
+mainmenu "RT-Thread Configuration"
+
+BSP_DIR := .
+
+RTT_DIR := ../../..
+
+PKGS_DIR := packages
+
+config SOC_STM32F103C8
+    bool
+    select SOC_SERIES_STM32F1
+    select RT_USING_COMPONENTS_INIT
+    select RT_USING_USER_MAIN
+    default y
+
+source "$(RTT_DIR)/Kconfig"
+rsource "packages/Kconfig"
+
+config RT_USING_NANO_CONSOLE_RX_RESET
+    bool
+
+config BSP_NANO_ST_USB_CDC
+    bool "STM32Cube USB CDC Nano shell console (local candidate)"
+    depends on RT_USING_NANO && RT_USING_MSH && BSP_NANO_USART1_RX_IRQ
+    select RT_USING_NANO_CONSOLE_RX_RESET
+    default n
+rsource "../libraries/Kconfig"
+
+config BSP_NANO_USART1_RX_IRQ
+    bool
+    default y if RT_USING_NANO && RT_USING_CONSOLE && RT_CONSOLE_DEVICE_NAME = "uart1"
+
+if !RT_USING_NANO
+rsource "board/Kconfig"
+endif

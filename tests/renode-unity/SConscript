@@ -1,0 +1,9 @@
+Import('env')
+from building import *
+
+cwd = GetCurrentDir()
+env.Append(LINKFLAGS=' -Wl,--wrap=bluepill_st_cdc_console_output')
+group = DefineGroup('AHT20 Renode Unity', ['test_aht20.c', 'unity/unity.c'],
+                    depend=[''], CPPPATH=[cwd, cwd + '/unity'],
+                    LOCAL_CPPDEFINES=['UNITY_INCLUDE_CONFIG_H'])
+Return('group')

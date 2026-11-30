@@ -1,0 +1,38 @@
+{
+  "artifacts": {
+    "elf": {
+      "file": "rtthread-blue-pill-st-cdc-sc8-aht20.elf",
+      "sha256": "4038ffa52a2a2689a5100d1a8f802968916d1edf6db6e9ba81eaab7e44b1d3b8"
+    },
+    "bin": {
+      "file": "rtthread-blue-pill-st-cdc-sc8-aht20.bin",
+      "sha256": "d0930fb19750bc81b5d507fcf7b8fe58d764895761670238d61f25b20771175b"
+    }
+  },
+  "bin_size": 56012,
+  "reset_vector": "0x080030f5",
+  "msh_commands": [
+    "aht20",
+    "aht20_hw",
+    "clear",
+    "flashinfo",
+    "free",
+    "help",
+    "list",
+    "ps",
+    "reboot",
+    "sc8",
+    "temp",
+    "version"
+  ],
+  "static_sram_unchanged": true,
+  "original_aht20_source_unchanged": true,
+  "input_sha256": {
+    "applications/aht20_once.c": "786a2821868c33ad6ed15fecc98526b725888568767de739a0e1d6032d8c6a12",
+    "applications/sc8_co2_once.c": "3ccf23d6a51c9d05aa2a8cfa6881811e26b7842cf22b5856ad9a600aa76b2b40",
+    "applications/aht20_hw/aht20_hw.c": "8b7678c10253293b5227e9ced3fe62f0ccb2031e6705292f2ed49ed29fdbf6f0",
+    "applications/aht20_hw/SConscript": "0e7cb36edde5723e76ab1794f37ad1e005de1ea5f805dbfa96616dd6c0683e58",
+    "packages/stm32f1_hal_driver-latest/Src/stm32f1xx_hal_i2c.c": "beb83cfbcbfed8ce30d58f810b3510dfaab584ddb5468c1d0e852b343b98eb9c"
+  },
+  "verification": "build/image only"
+}

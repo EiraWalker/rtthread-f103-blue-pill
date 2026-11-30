@@ -1,0 +1,12 @@
+# Package selection for the pinned, local Blue Pill firmware build.
+config PKG_USING_CMSIS_CORE
+    bool
+    default y
+
+config PKG_USING_STM32F1_CMSIS_DRIVER
+    bool
+    default y
+
+config PKG_USING_STM32F1_HAL_DRIVER
+    bool
+    default y

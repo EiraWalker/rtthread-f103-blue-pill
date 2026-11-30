@@ -1,0 +1,49 @@
+# Blue Pill 接线：ST-LINK、AHT20、SC8
+
+适用固件：RT-Thread Nano + MSH，`air` 候选版，以及此前分开的 `aht20`／`sc8` 版本。请按模块和转接器的**引脚标签**接线，不按插头方向或线色猜测。断电接线，确认所有设备共地，只选一个来源给 Blue Pill 供电。
+
+## ST-LINK → STM32F103（烧录与调试）
+
+| ST-LINK | Blue Pill | 说明 |
+|---|---|---|
+| SWDIO | SWDIO / PA13 | SWD 数据 |
+| SWCLK | SWCLK / PA14 | SWD 时钟 |
+| GND | GND | 必须共地 |
+| VTref（如果探针有独立的电压检测输入） | Blue Pill 3.3 V | 仅电压参考；不要把克隆探针标记的 3.3 V 电源输出误当 VTref。若目标已通过其他方式供电，不并联探针电源输出。 |
+| NRST（可选） | RST / NRST | 只在需要硬件复位或 Connect Under Reset 时使用。 |
+
+正常从 Flash 启动时，`BOOT0` 保持为 0。ST-LINK 的 USB 连的是烧录探针，不等于 MSH 串口。
+
+## AHT20 → Blue Pill（I²C）
+
+| AHT20 模块 | Blue Pill |
+|---|---|
+| VCC / VDD | 3.3 V |
+| GND | GND |
+| SCL | PB6 |
+| SDA | PB7 |
+
+I²C 7 位地址 `0x38`。SCL 和 SDA 应上拉到 3.3 V；先检查模块是否已有上拉，避免把数据线上拉到 5 V。`air` 使用软件 I²C，`aht20_hw` 使用 I2C1；两者接线相同，不并行运行。
+
+## SC8-CO2-5K → Blue Pill（USART2）
+
+下表只适用于 **SC8-CO2-5K V1.4 数据手册 §5 的模块引脚定义**。若连接的是另一版或载板，应先核实丝印和厂商资料。
+
+| SC8 模块 | 接到 | 方向 |
+|---|---|---|
+| `RX`（2） | Blue Pill **PA2 / USART2_TX** | MCU → 传感器 |
+| `TX`（3） | Blue Pill **PA3 / USART2_RX** | 传感器 → MCU |
+| `+5V`（6） | 稳定的 5 V 电源 | 模块供电 4.5–5.5 V，规格峰值 150 mA；不要接 MCU 的 3.3 V 输出 |
+| `GND`（7） | Blue Pill GND 和 SC8 电源 GND | 共地 |
+| 其余引脚 | 不接 | 本项目不使用 |
+
+UART 是 **3.3 V TTL**（不是 5 V 逻辑或 RS-232），`9600 8N1`。首次主动查询会停止 SC8 的自动串口输出，重新给传感器上电才恢复；此后 `air` 和 `air --watch` 仍可主动查询。SC8 的 5 V 供电不是 UART 信号电压。
+
+## MSH 控制台与验收
+
+- **板载 USB CDC**：用 Blue Pill 自己的 Micro-USB 数据口连接电脑，识别对应 COM 口后再打开。ST-LINK 连接成功不代表该口已枚举。
+- **备用 USART1**：3.3 V 逻辑 USB–TTL 适配器的 RX 接 PA9、TX 接 PA10、GND 共地；目标已有供电时不接适配器 VCC。使用 `115200 8N1`，不启用流控，不要占用 SC8 所在的 PA2/PA3。
+- 实板先用 `help` 检查运行固件的命令。对于 `air` 固件，用 `air --sensor` 分别核对两颗传感器，`air --watch` 每 5 秒输出，发送 Ctrl+C 停止。
+- 不接硬件也可做功能验收：见 [Renode 运行步骤](tests/renode-air/README.md)。模拟不验证供电、实际读数、电气时序或 USB 枚举。
+
+参考：[STM32F103x8/xB 数据手册](https://www.st.com/resource/en/datasheet/stm32f103r8.pdf)、[奥松 AHT20 规格书](https://www.aosong.com/userfiles/files/media/AHT20%20%E8%8B%B1%E6%96%87%E7%89%88%E8%AF%B4%E6%98%8E%E4%B9%A6%20A0%2020201222.pdf)、`SC8-CO2-5KV1.4_datasheets.pdf`（模块手册，§4、§5、§8）。

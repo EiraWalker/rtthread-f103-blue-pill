@@ -1,0 +1,17 @@
+LOCAL BUILD RECEIPT — STM32F103C8 Blue Pill / RT-Thread Nano+MSH / STM32Cube legacy USB CDC
+
+Artifact: artifacts/rtthread-nano-msh-stm32f103c8-st-cdc.bin
+SHA-256: 7816d36ffe9bddecd85644844177e9b4b6180193e4234e588979802fc702a4f7
+BIN: 48908 bytes, ELF load address 0x08000000. Linker regions: 64 KiB flash, 20 KiB SRAM; mapped static RAM usage 9888 bytes. Build ELF, HEX and MAP are in the same directory. The ELF/BIN pair was verified after copying. No device operations.
+
+Provenance:
+- Isolated RT-Thread worktree: ../rt-thread-st-cdc on fallback/stm32cube-f103-cdc, from v5.3.0 commit 99428a1e7f7447955aa860f7c969273a12095b8f, with E:/AI-Agent/Hermes/ops/rtthread-f103-blue-pill/nano-msh-build.patch plus local final.diff. No commits/pushes. The parent TinyUSB worktree was read only.
+- Official STMicroelectronics/STM32CubeF1 v1.8.6 commit 42472d601caa457b02d849c7de5f9792629ee324, Middlewares/ST/STM32_USB_Device_Library tree bbccff0af29ec4b7b1102229a38cd13a9a273ef5 (V2.5.3). Compared each staged implementation/header to its upstream Git blob; only four upstream compilation units are linked, with unmodified third-party source. The official Projects/STM3210E_EVAL/Applications/USB_Device/CDC_Standalone example was read as reference, not built or copied into the board adapter.
+- BSP package commits: CMSIS Core 39d8e01f0be84b83a8f11d33756e82ce1ef07a84, STM32F1 CMSIS d275cfee1c71115bd30ed71547629a92665e2000, STM32F1 HAL 33d7e00b88c4e22ca1ac726776fe1242ade5c8b3 (RT-Thread package; not claiming equal to CubeF1's HAL gitlink). The exact middleware and three used PCD/LL source hashes are in final-source.sha256, along with the changed board and RT-Thread files.
+- License: STM32CubeF1 USB Device middleware is ST SLA0044; STM32F1 HAL package is BSD-3-Clause; the new board adapter is Apache-2.0. This is a local STM32-only diagnostic candidate, not a redistribution bundle or supported release. The shared test ID 1209:0004 is not a unique shipping identity.
+
+Build from ../rt-thread-st-cdc/bsp/stm32/stm32f103-blue-pill with the pre-staged packages: RTT_EXEC_PATH=<scratch run>/toolchain/bin and SOURCE_DATE_EPOCH=1789034083; <scratch run>/.venv/Scripts/python.exe -m SCons --pyconfig-silent, then -m SCons -j 10. Arm GNU Toolchain 14.3.Rel1. Candidate image was byte-identical after SCons clean/rebuild.
+
+Verification: baseline UART passed boot/memory/ELF-BIN checks and failed ST CDC linkage as expected. Final candidate passed ELF/BIN comparison, Cortex-M3 CRT/reset/MSP and USART1/USB vectors, linked IRQ/call chain and console routing, FS device/configuration descriptors, PMA map and SRAM buffers. Host testing passed 15 setup checks and 5 PCD register fixture checks; pre-review versions failed their relevant regression assertions. These are not USB hardware tests. The board gates attach at 48 MHz; static verification does not measure the physical oscillator or pull-up.
+
+Behaviour and limitations: DTR-independent CDC data; USB takes shell ownership when configured; USART1 remains the default before configuration or if USB startup fails. On a powered board without VBUS sensing, cable removal can look exactly like USB suspend and does not automatically switch the shell back to UART. USB enumeration, Windows COM creation, runtime transfers and MSH commands have not been tested on hardware.

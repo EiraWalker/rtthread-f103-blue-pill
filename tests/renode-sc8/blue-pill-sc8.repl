@@ -1,0 +1,10 @@
+using "../renode/blue-pill.repl"
+
+// APB1 runs at 36 MHz in this BSP (HCLK = 72 MHz, APB1 = HCLK / 2).
+// Hardware USART peripheral, with an external byte peer rather than a fake HAL.
+usart2: UART.STM32_UART @ sysbus <0x40004400, +0x100>
+    frequency: 36000000
+    -> nvic@38
+
+sc8Peer: UART.Sc8Peer @ sysbus <0x60000020, +0x18>
+    usart: usart2

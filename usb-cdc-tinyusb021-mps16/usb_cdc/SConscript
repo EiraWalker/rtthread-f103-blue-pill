@@ -1,0 +1,37 @@
+import os
+import subprocess
+
+from building import DefineGroup, GetCurrentDir, GetDepend
+
+TINYUSB_REVISION = 'dae3f9a366bfcddbf9dcf1b48d7500286a849539'
+
+Import('env')
+
+if not GetDepend('BSP_NANO_USB_CDC'):
+    group = []
+else:
+    cwd = GetCurrentDir()
+    tinyusb_root = os.environ.get('TINYUSB_ROOT')
+    if not tinyusb_root or not os.path.isfile(os.path.join(tinyusb_root, 'src', 'tusb.c')):
+        raise RuntimeError('Set TINYUSB_ROOT to the TinyUSB 0.20.0 checkout.')
+    revision = subprocess.check_output(['git', '-C', tinyusb_root, 'rev-parse', 'HEAD'],
+                                       text=True).strip()
+    if revision != TINYUSB_REVISION:
+        raise RuntimeError(f'Expected TinyUSB 0.20.0 at {TINYUSB_REVISION}, found {revision}.')
+    tinyusb_src = os.path.join(tinyusb_root, 'src')
+    env.VariantDir('tinyusb', tinyusb_src, duplicate=0)
+    sources = [
+        'usb_cdc_console.c',
+        'usb_descriptors.c',
+    ] + [os.path.join('tinyusb', source) for source in (
+        'tusb.c',
+        'common/tusb_fifo.c',
+        'device/usbd.c',
+        'class/cdc/cdc_device.c',
+        'portable/st/stm32_fsdev/dcd_stm32_fsdev.c',
+        'portable/st/stm32_fsdev/fsdev_common.c',
+    )]
+    group = DefineGroup('Blue Pill USB CDC', sources, depend=['BSP_NANO_USB_CDC'],
+                        CPPPATH=[cwd, tinyusb_src])
+
+Return('group')

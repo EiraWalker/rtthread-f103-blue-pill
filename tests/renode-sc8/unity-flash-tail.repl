@@ -1,0 +1,4 @@
+// Cortex-M3 test image only: Unity's added text/data may exceed the
+// 64 KiB release verification window. Do not load this for the release gate.
+unityFlashTail: Memory.MappedMemory @ sysbus 0x08010000
+    size: 0x10000

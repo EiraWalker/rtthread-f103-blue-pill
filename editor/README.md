@@ -1,0 +1,9 @@
+# STM32F103 Blue Pill — clangd for Nano BSP applications
+
+The path-scoped fragment in `%LOCALAPPDATA%\clangd\config.yaml` covers C files and headers directly under the active BSP `applications/` directory, plus the archived `die_temperature.c` and `flashinfo.c` copies. It does not change Neovim Lua, the ARM GCC build, source files, or diagnostics policy. To revert the configuration, remove or narrow only the STM32 fragment without replacing unrelated settings.
+
+`compile_commands.json` is an editor-only database derived from the exact BSP SCons dry run. Active `applications/` entries use workspace headers; artifact copies use the persistent `rt-thread/` header snapshot. Both use the LLVM ARM Cortex-M3 parser and the `arm-newlib/` headers. Edit production code in `workspace/rt-thread-temp/`, not in the tooling snapshot.
+
+For source-only edits no refresh is needed, and clangd can infer the same-context command for a new sibling C file. After adding a translation unit or changing build settings, run `python refresh-database.py --capture` from this directory for exact entries. It runs SCons `-n --verbose -j 1` in an isolated copy and only updates editor metadata. For changed dependencies that affect archived sources, refresh the matching tooling snapshot as well. Without `--capture`, the helper replays its saved log and refuses to publish a database when the application list does not match the workspace.
+
+`flashinfo-neovim-saved.json` and `flashinfo-neovim-live.json` record saved-config and live verification of the three actual workspace include targets and zero errors. The saved-config probe also checks an unsaved new sibling C file and confirms an intentional error is still reported. The live probe only restarts the target's clangd client and preserves the window, cursor and buffer. Earlier temperature reports retain their historical paths.

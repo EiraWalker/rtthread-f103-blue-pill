@@ -1,0 +1,533 @@
+workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/applications/aht20_once.c BEFORE ABSENT AFTER 5242c9d6a62a80614b2f95a532c56635e434f1d2d70d822505b410a3c25df37c
+tests/verify_aht20_once.py BEFORE ABSENT AFTER 93b009e08253c46655efb3759487856d218f46db4392bd12d9d7384dcfc71c8e
+tests/verify_aht20_image.py BEFORE ABSENT AFTER 5ba2b212cd01d48c8ddf0c77d480ca9bb7e677ff14bc3e656876c94824a832f2
+README.md BEFORE 4db907b59935e74df3c04ae47e28a2789e9fa1271c483d9ee98b353dbb3e91b9 AFTER 63ef44762e60196bdf8306907adaca320dab7d95ae00f96e5cd9fea0b2cb6992
+
+--- workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/applications/aht20_once.c (before)
++++ workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/applications/aht20_once.c (after)
+@@ -0,0 +1,233 @@
++#include <rtthread.h>
++#include <rthw.h>
++#include <finsh.h>
++#include <stm32f1xx_hal.h>
++
++#define AHT20_ADDRESS 0x38U
++#define AHT20_BUSY 0x80U
++#define AHT20_READY_MASK 0x18U
++#define SCL GPIO_PIN_6
++#define SDA GPIO_PIN_7
++#define PIN_PAIR (SCL | SDA)
++#define PAIR_CONFIG_MASK (0xffU << 24)
++#define PAIR_OPEN_DRAIN (0x66U << 24) /* F1: 2 MHz general-purpose open drain. */
++#define PAIR_FLOATING_INPUT (0x44U << 24)
++#define PHASE_US 5U
++
++/* This Nano BSP has no I2C device stack. Use only PB6/PB7 and the module's pull-ups. */
++static void line_set(uint16_t pin, int release)
++{
++    HAL_GPIO_WritePin(GPIOB, pin, release ? GPIO_PIN_SET : GPIO_PIN_RESET);
++}
++
++static int line_high(uint16_t pin)
++{
++    return HAL_GPIO_ReadPin(GPIOB, pin) == GPIO_PIN_SET;
++}
++
++static int clock_high(void)
++{
++    unsigned int i;
++    line_set(SCL, 1);
++    for (i = 0; i < 40U; ++i)
++    {
++        if (line_high(SCL))
++        {
++            rt_hw_us_delay(PHASE_US);
++            return RT_EOK;
++        }
++        rt_hw_us_delay(PHASE_US);
++    }
++    return -RT_ETIMEOUT;
++}
++
++/* With SCL low, set/release SDA, clock one bit, sample it, then lower SCL. */
++static int bit_cycle(int release)
++{
++    int value;
++    line_set(SDA, release);
++    rt_hw_us_delay(PHASE_US);
++    value = clock_high();
++    if (value == RT_EOK)
++        value = line_high(SDA);
++    line_set(SCL, 0);
++    return value;
++}
++
++static int send_byte(uint8_t value)
++{
++    unsigned int bit;
++    int result;
++    for (bit = 0x80U; bit != 0; bit >>= 1)
++    {
++        result = bit_cycle((value & bit) != 0);
++        if (result < 0)
++            return result;
++    }
++    result = bit_cycle(1);
++    return result > 0 ? -RT_EIO : result;
++}
++
++static int receive_byte(uint8_t *value, int last)
++{
++    unsigned int i;
++    uint8_t byte = 0;
++    int result;
++    for (i = 0; i < 8U; ++i)
++    {
++        result = bit_cycle(1);
++        if (result < 0)
++            return result;
++        byte = (uint8_t)((byte << 1) | result);
++    }
++    result = bit_cycle(last);
++    if (result < 0)
++        return result;
++    *value = byte;
++    return RT_EOK;
++}
++
++static int transaction(const uint8_t *tx, uint8_t *rx, unsigned int len)
++{
++    unsigned int i;
++    int result;
++    int stop_result;
++
++    line_set(SDA, 1);
++    result = clock_high();
++    if (result != RT_EOK)
++        return result;
++    if (!line_high(SDA))
++        return -RT_EBUSY;
++    line_set(SDA, 0); /* START */
++    rt_hw_us_delay(PHASE_US);
++    line_set(SCL, 0);
++
++    result = send_byte((uint8_t)((AHT20_ADDRESS << 1) | (rx != RT_NULL)));
++    for (i = 0; result == RT_EOK && i < len; ++i)
++        result = rx != RT_NULL ? receive_byte(&rx[i], i + 1U == len) : send_byte(tx[i]);
++
++    line_set(SDA, 0);
++    rt_hw_us_delay(PHASE_US);
++    stop_result = clock_high();
++    line_set(SDA, 1); /* STOP if SCL was released successfully. */
++    rt_hw_us_delay(PHASE_US);
++    if (result != RT_EOK)
++        return result;
++    if (stop_result != RT_EOK)
++        return stop_result;
++    return line_high(SDA) ? RT_EOK : -RT_EBUSY;
++}
++
++static uint8_t aht20_crc(const uint8_t *frame)
++{
++    uint8_t crc = 0xffU;
++    unsigned int i, bit;
++    for (i = 0; i < 6U; ++i)
++    {
++        crc ^= frame[i];
++        for (bit = 0; bit < 8U; ++bit)
++            crc = (uint8_t)((crc << 1) ^ ((crc & 0x80U) ? 0x31U : 0U));
++    }
++    return crc;
++}
++
++static const char *sample_once(uint8_t frame[7])
++{
++    static const uint8_t trigger[] = {0xac, 0x33, 0x00};
++    unsigned int attempt;
++    uint8_t status;
++    int result;
++
++    if (rt_tick_get() < rt_tick_from_millisecond(100))
++        rt_thread_mdelay(101); /* Sensor power-up; normally already elapsed by the MSH prompt. */
++    result = transaction(RT_NULL, &status, 1);
++    if (result == -RT_EIO)
++        return "no ACK at 0x38";
++    if (result != RT_EOK)
++        return "I2C bus held low";
++    if ((status & AHT20_READY_MASK) != AHT20_READY_MASK)
++        return "sensor not calibrated";
++    if (status & AHT20_BUSY)
++        return "sensor already busy";
++
++    rt_thread_mdelay(11);
++    if (transaction(trigger, RT_NULL, sizeof(trigger)) != RT_EOK)
++        return "I2C measurement command failed";
++    rt_thread_mdelay(81);
++    for (attempt = 0; attempt < 5U; ++attempt)
++    {
++        /* One read transaction per poll: use the status and data in the same frame. */
++        if (transaction(RT_NULL, frame, 7) != RT_EOK)
++            return "I2C measurement read failed";
++        if (!(frame[0] & AHT20_BUSY))
++        {
++            if (aht20_crc(frame) != frame[6])
++                return "CRC mismatch";
++            if ((frame[0] & AHT20_READY_MASK) != AHT20_READY_MASK)
++                return "sensor not calibrated";
++            return RT_NULL;
++        }
++        if (attempt + 1U < 5U)
++            rt_thread_mdelay(6);
++    }
++    return "measurement timeout";
++}
++
++static int aht20(int argc, char **argv)
++{
++    uint8_t frame[7];
++    uint32_t old_crl, old_output, gpio_clock;
++    uint32_t raw_rh, raw_temp;
++    unsigned int rh_centi, abs_temp;
++    int temp_centi;
++    const char *failure;
++    (void)argv;
++
++    if (argc != 1)
++    {
++        rt_kprintf("Usage: aht20\n");
++        return -RT_EINVAL;
++    }
++    if (RCC->APB1ENR & RCC_APB1ENR_I2C1EN)
++    {
++        rt_kprintf("aht20: I2C1 already enabled\n");
++        return -RT_EBUSY;
++    }
++    gpio_clock = RCC->APB2ENR & RCC_APB2ENR_IOPBEN;
++    __HAL_RCC_GPIOB_CLK_ENABLE();
++    old_crl = GPIOB->CRL;
++    if ((old_crl & PAIR_CONFIG_MASK) != PAIR_FLOATING_INPUT)
++    {
++        if (!gpio_clock)
++            __HAL_RCC_GPIOB_CLK_DISABLE();
++        rt_kprintf("aht20: PB6/PB7 already configured\n");
++        return -RT_EBUSY;
++    }
++    old_output = GPIOB->ODR;
++    line_set(PIN_PAIR, 1); /* Preload release before switching to open drain. */
++    GPIOB->CRL = (old_crl & ~PAIR_CONFIG_MASK) | PAIR_OPEN_DRAIN;
++    failure = sample_once(frame);
++    GPIOB->CRL = (GPIOB->CRL & ~PAIR_CONFIG_MASK) | (old_crl & PAIR_CONFIG_MASK);
++    line_set(SCL, (old_output & SCL) != 0);
++    line_set(SDA, (old_output & SDA) != 0);
++    if (!gpio_clock)
++        __HAL_RCC_GPIOB_CLK_DISABLE();
++
++    if (failure != RT_NULL)
++    {
++        rt_kprintf("aht20: %s\n", failure);
++        return -RT_ERROR;
++    }
++    raw_rh = ((uint32_t)frame[1] << 12) | ((uint32_t)frame[2] << 4) | (frame[3] >> 4);
++    raw_temp = ((uint32_t)(frame[3] & 0x0fU) << 16) | ((uint32_t)frame[4] << 8) | frame[5];
++    /* Use exact power-of-two scaling and round to hundredths without printf floats. */
++    rh_centi = (unsigned int)(((uint64_t)raw_rh * 10000U + (1U << 19)) >> 20);
++    temp_centi = (int)(((uint64_t)raw_temp * 20000U + (1U << 19)) >> 20) - 5000;
++    abs_temp = (unsigned int)(temp_centi < 0 ? -temp_centi : temp_centi);
++    rt_kprintf("Temperature: %s%u.%02u C, Humidity: %u.%02u %%RH\n",
++               temp_centi < 0 ? "-" : "", abs_temp / 100U, abs_temp % 100U,
++               rh_centi / 100U, rh_centi % 100U);
++    return RT_EOK;
++}
++MSH_CMD_EXPORT(aht20, Read ambient temperature and humidity once);
+--- tests/verify_aht20_once.py (before)
++++ tests/verify_aht20_once.py (after)
+@@ -0,0 +1,203 @@
++"""Exercise the real aht20 MSH function against a host-mode GPIO/I2C fixture."""
++import argparse
++from pathlib import Path
++import subprocess
++import tempfile
++
++ROOT = Path(__file__).resolve().parents[1]
++SOURCE = ROOT / 'workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/applications/aht20_once.c'
++SCRATCH = ROOT.parents[1] / 'cache/scratch'
++HEADERS = {
++    'rtthread.h': '''#include <stddef.h>
++#define RT_NULL NULL
++#define RT_EOK 0
++#define RT_ERROR 1
++#define RT_ETIMEOUT 2
++#define RT_EBUSY 7
++#define RT_EIO 8
++#define RT_EINVAL 10
++unsigned rt_tick_get(void);
++unsigned rt_tick_from_millisecond(int ms);
++void rt_thread_mdelay(int ms);
++void rt_kprintf(const char *format, ...);
++''',
++    'rthw.h': 'void rt_hw_us_delay(unsigned us);\n',
++    'finsh.h': '#define MSH_CMD_EXPORT(name, desc) int run_msh(int n) { return name(n, 0); }\n',
++    'stm32f1xx_hal.h': '''#include <stdint.h>
++typedef struct { uint32_t CRL, ODR; } GPIO_TypeDef;
++extern GPIO_TypeDef port;
++extern struct clocks { uint32_t APB1ENR, APB2ENR; } clocks;
++#define GPIOB (&port)
++#define RCC (&clocks)
++#define GPIO_PIN_6 (1u << 6)
++#define GPIO_PIN_7 (1u << 7)
++#define RCC_APB1ENR_I2C1EN (1u << 21)
++#define RCC_APB2ENR_IOPBEN (1u << 3)
++#define __HAL_RCC_GPIOB_CLK_ENABLE() (RCC->APB2ENR |= RCC_APB2ENR_IOPBEN)
++#define __HAL_RCC_GPIOB_CLK_DISABLE() (RCC->APB2ENR &= ~RCC_APB2ENR_IOPBEN)
++typedef enum { GPIO_PIN_RESET, GPIO_PIN_SET } GPIO_PinState;
++void HAL_GPIO_WritePin(GPIO_TypeDef *gpio, uint16_t pins, GPIO_PinState state);
++GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *gpio, uint16_t pin);
++''',
++}
++FIXTURE = r'''
++#include <assert.h>
++#include <stdint.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <string.h>
++#include "stm32f1xx_hal.h"
++
++int run_msh(int argc);
++GPIO_TypeDef port;
++struct clocks clocks;
++#define SCL GPIO_PIN_6
++#define SDA GPIO_PIN_7
++#define BASE_CRL 0x44484444u
++#define BASE_ODR 0x0050u
++#define BASE_RCC 0x4015u
++
++enum { OK, CRC, NACK, SCL_STUCK, NOT_READY, BUSY, USAGE, RETRY, PIN_OWNER };
++static const uint8_t trigger[] = {0x70, 0xac, 0x33, 0};
++/* Captured from this board by the earlier SWD diagnostic, not made by the implementation. */
++static const uint8_t captured[] = {24, 62, 189, 37, 207, 189, 225};
++static int scenario, transaction, active, pulses, clocks_expected, read_len;
++static unsigned ms, us, trigger_end_ms, trigger_count;
++static char output[160];
++
++static int level(unsigned pin) { return (port.ODR & pin) != 0; }
++static int expect_data_bit(unsigned byte, unsigned n) { return (byte >> (7u - n)) & 1u; }
++
++void HAL_GPIO_WritePin(GPIO_TypeDef *gpio, uint16_t pins, GPIO_PinState state)
++{
++    int old_scl = level(SCL), old_sda = level(SDA);
++    assert(gpio == GPIOB && (clocks.APB2ENR & RCC_APB2ENR_IOPBEN));
++    assert(!(pins & ~(SCL | SDA)));
++    if (state == GPIO_PIN_SET) gpio->ODR |= pins; else gpio->ODR &= ~pins;
++    if ((gpio->CRL >> 24) != 0x66u || scenario == SCL_STUCK) return;
++    if (old_scl && level(SCL) && old_sda != level(SDA))
++    {
++        if (!level(SDA))
++        {
++            assert(!active);
++            active = 1;
++            pulses = 0;
++            read_len = transaction == 0 ? 1 : transaction == 1 ? 0 : 7;
++            clocks_expected = scenario == NACK ? 9 : read_len ? 9 * (1 + read_len) : 36;
++            if (read_len == 7) assert(ms - trigger_end_ms >= 80);
++        }
++        else
++        {
++            assert(active && pulses == clocks_expected + 1);
++            if (transaction == 1) { ++trigger_count; trigger_end_ms = ms; }
++            active = 0;
++            ++transaction;
++        }
++        return;
++    }
++    if (!active || old_scl || !level(SCL)) return;
++    ++pulses;
++    unsigned bit = (unsigned)(pulses - 1) % 9;
++    unsigned byte = (unsigned)(pulses - 1) / 9;
++    if (pulses == clocks_expected + 1) { assert(!level(SDA)); return; }
++    assert(pulses <= clocks_expected);
++    if (byte == 0 || !read_len)
++    {
++        unsigned sent = read_len ? 0x71 : trigger[byte];
++        assert(level(SDA) == (bit == 8 ? 1 : expect_data_bit(sent, bit)));
++    }
++    else
++    {
++        /* Acknowledge all received bytes except the last one. */
++        assert(level(SDA) == (bit < 8 || (int)byte == read_len));
++    }
++}
++
++GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *gpio, uint16_t pin)
++{
++    assert(gpio == GPIOB && (clocks.APB2ENR & RCC_APB2ENR_IOPBEN));
++    if (pin == SCL && scenario == SCL_STUCK) return GPIO_PIN_RESET;
++    if (pin != SDA || !active || !level(SCL) || !level(SDA)) return (GPIO_PinState)level(pin);
++    if (pulses == clocks_expected + 1) return GPIO_PIN_SET;
++    unsigned byte = (unsigned)(pulses - 1) / 9;
++    unsigned bit = (unsigned)(pulses - 1) % 9;
++    if (byte == 0 || !read_len) return bit == 8 && scenario != NACK ? GPIO_PIN_RESET : GPIO_PIN_SET;
++    if (bit == 8) return GPIO_PIN_SET;
++    unsigned value = read_len == 1 ? (scenario == NOT_READY ? 0 : 0x18) : captured[byte - 1];
++    if (read_len == 7 && byte == 1 && (scenario == BUSY || (scenario == RETRY && transaction == 2))) value |= 0x80;
++    if (read_len == 7 && byte == 7 && scenario == CRC) value ^= 1;
++    return (GPIO_PinState)expect_data_bit(value, bit);
++}
++
++unsigned rt_tick_get(void) { return ms; }
++unsigned rt_tick_from_millisecond(int delay) { return (unsigned)delay; }
++void rt_thread_mdelay(int delay) { ms += (unsigned)delay; }
++void rt_hw_us_delay(unsigned delay) { us += delay; }
++void rt_kprintf(const char *fmt, ...)
++{
++    va_list ap;
++    assert(output[0] == 0); /* One result line, even after polling. */
++    va_start(ap, fmt);
++    vsnprintf(output, sizeof(output), fmt, ap);
++    va_end(ap);
++}
++
++static void test(int which, const char *text, int transactions, unsigned triggers,
++                 unsigned initial_tick, unsigned initial_rcc)
++{
++    scenario = which;
++    clocks.APB1ENR = 0x10800000;
++    clocks.APB2ENR = initial_rcc;
++    port.CRL = which == PIN_OWNER ? (BASE_CRL ^ (1u << 24)) : BASE_CRL;
++    unsigned initial_crl = port.CRL;
++    port.ODR = BASE_ODR;
++    ms = initial_tick;
++    us = trigger_count = 0;
++    transaction = active = 0;
++    output[0] = 0;
++    int result = run_msh(which == USAGE ? 2 : 1);
++    assert((result == 0) == (which == OK || which == RETRY));
++    assert(strcmp(text, output) == 0);
++    assert(transaction == transactions && trigger_count == triggers && !active);
++    assert(port.CRL == initial_crl && port.ODR == BASE_ODR && clocks.APB2ENR == initial_rcc);
++    if (which == SCL_STUCK) assert(us > 0 && us <= 250);
++    if (which == BUSY) assert(ms - initial_tick < 125);
++    if (initial_tick == 0) assert(ms >= 100);
++    printf("PASS %s", text);
++}
++
++int main(void)
++{
++    const char *reading = "Temperature: 22.64 C, Humidity: 24.51 %RH\n";
++    test(OK, reading, 3, 1, 1000, BASE_RCC);
++    test(OK, reading, 3, 1, 0, BASE_RCC | RCC_APB2ENR_IOPBEN);
++    test(RETRY, reading, 4, 1, 1000, BASE_RCC);
++    test(CRC, "aht20: CRC mismatch\n", 3, 1, 1000, BASE_RCC);
++    test(NACK, "aht20: no ACK at 0x38\n", 1, 0, 1000, BASE_RCC);
++    test(SCL_STUCK, "aht20: I2C bus held low\n", 0, 0, 1000, BASE_RCC);
++    test(NOT_READY, "aht20: sensor not calibrated\n", 1, 0, 1000, BASE_RCC);
++    test(BUSY, "aht20: measurement timeout\n", 7, 1, 1000, BASE_RCC);
++    test(USAGE, "Usage: aht20\n", 0, 0, 1000, BASE_RCC);
++    test(PIN_OWNER, "aht20: PB6/PB7 already configured\n", 0, 0, 1000, BASE_RCC);
++}
++'''
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--cc', default='gcc')
++    args = parser.parse_args()
++    with tempfile.TemporaryDirectory(prefix='aht20-fixture-', dir=SCRATCH) as directory:
++        root = Path(directory)
++        for name, data in HEADERS.items():
++            (root / name).write_text(data, encoding='ascii')
++        fixture = root / 'fixture.c'
++        fixture.write_text(FIXTURE, encoding='ascii')
++        exe = root / 'fixture.exe'
++        subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2',
++                        '-I', str(root), str(SOURCE), str(fixture), '-o', str(exe)], check=True)
++        subprocess.run([str(exe)], check=True, timeout=10)
++
++
++if __name__ == '__main__':
++    main()
+--- tests/verify_aht20_image.py (before)
++++ tests/verify_aht20_image.py (after)
+@@ -0,0 +1,68 @@
++"""Verify and freeze the Blue Pill AHT20 candidate, without touching the board."""
++from hashlib import sha256
++from pathlib import Path
++import re
++import shutil
++import struct
++import subprocess
++import tempfile
++
++ROOT = Path(__file__).resolve().parents[1]
++WORKSPACE = ROOT / 'workspace'
++BSP = WORKSPACE / 'rt-thread-temp/bsp/stm32/stm32f103-blue-pill'
++TOOLS = WORKSPACE / 'toolchain/bin'
++BASE = ROOT / 'flashinfo-128k/rtthread-nano-msh-stm32f103c8-st-cdc-flashinfo-128k.elf'
++OUT = ROOT / 'aht20-one-shot'
++NAME = 'rtthread-nano-msh-stm32f103c8-st-cdc-aht20-once'
++
++
++def command(tool, *args):
++    return subprocess.check_output([str(TOOLS / f'arm-none-eabi-{tool}.exe'), *map(str, args)], text=True)
++
++
++def symbols(elf):
++    return {name: int(addr, 16) for addr, name in re.findall(
++        r'^([0-9a-f]+) [A-Za-z] (\S+)$', command('nm', '--defined-only', elf), re.M)}
++
++
++def exports(sym):
++    return {name[7:] for name in sym if name.startswith('__fsym_') and not name.endswith(('_name', '_desc'))}
++
++
++def main():
++    baseline = symbols(BASE)
++    elf = BSP / 'rt-thread.elf'
++    binary = BSP / 'rtthread.bin'
++    actual = symbols(elf)
++    assert 'aht20' not in exports(baseline), 'wrong baseline'
++    assert exports(actual) == exports(baseline) | {'aht20'}, exports(actual)
++    for name in ('_sbss', '__bss_end', 'st_cdc_rx_queue', 'st_cdc_tx_queue', 'st_cdc_worker_stack'):
++        assert actual[name] == baseline[name], name
++    for name in ('aht20', 'bluepill_st_cdc_console_output', 'finsh_system_init', 'msh_exec', 'rt_hw_us_delay'):
++        assert 0x08000000 <= actual[name] < 0x08010000, name
++    image = binary.read_bytes()
++    sp, reset = struct.unpack_from('<II', image)
++    assert 0 < len(image) <= 64 * 1024, len(image)
++    assert 0x20000000 < sp <= 0x20005000 and sp % 8 == 0, hex(sp)
++    assert reset == (actual['Reset_Handler'] | 1), hex(reset)
++    with tempfile.TemporaryDirectory(prefix='aht20-image-', dir=ROOT.parents[1] / 'cache/scratch') as tmp:
++        raw = Path(tmp) / 'objcopy.bin'
++        command('objcopy', '-O', 'binary', elf, raw)
++        assert raw.read_bytes() == image, 'BIN differs from ELF load image'
++    report = (f'PASS: image {len(image)} bytes; SHA-256 {sha256(image).hexdigest()}\n'
++              f'PASS: MSH {", ".join(sorted(exports(actual)))}\n'
++              f'PASS: ELF matches BIN; reset vector {reset:#010x}; unchanged static SRAM layout\n')
++    OUT.mkdir(exist_ok=True)
++    for src, dst in ((elf, OUT / f'{NAME}.elf'), (binary, OUT / f'{NAME}.bin')):
++        if dst.exists():
++            assert dst.read_bytes() == src.read_bytes(), f'refusing to overwrite a different candidate: {dst}'
++        else:
++            shutil.copyfile(src, dst)
++        assert dst.read_bytes() == src.read_bytes(), dst
++    (OUT / 'image-verification.log').write_text(report, encoding='utf-8')
++    print(report, end='')
++    print(OUT / f'{NAME}.bin')
++
++
++if __name__ == '__main__':
++    main()
+--- README.md (before)
++++ README.md (after)
+@@ -33,6 +33,12 @@
+ ```
+ 
+ The write test refuses an unknown lower image or nonblank upper Flash. It backs up the board, probes the last page, verifies two upper-block patterns without changing the lower block, restores the pre-test bytes, and sends reset. Do not unplug the board or use another SWD client during the run. Keep `capacity-test-runs/` private: it can contain raw Flash snapshots. If the script reports that restoration could not be confirmed, retain the backup and logs and investigate before erasing anything else.
++
++## AHT20 one-shot MSH command (build candidate, not installed)
++
++Run `aht20` at the MSH prompt after installing the candidate. Each invocation triggers one fresh AHT20 conversion, validates the data CRC, prints one temperature/humidity line and returns. It does not start a background thread. The existing `temp` command continues to report the MCU die temperature. The sensor tested on this board uses PB6/SCL, PB7/SDA and 7-bit address `0x38` with bus pull-ups. This command requires the sensor to report its calibrated status; it does not reset or recalibrate it.
++
++The build recipe above includes `applications/aht20_once.c` automatically. The checked BIN and ELF are in `aht20-one-shot/`; the host fixture is `tests/verify_aht20_once.py`. That fixture replays a captured board frame and exercises ACK, CRC, busy, timeout and GPIO restoration; it is not an on-board MSH test. The current board image remains the rollback candidate documented below until an authorized Flash write and physical MSH verification.
+ 
+ ## Current on board: `flashinfo` MSH command with 128 KiB linker region
+ 

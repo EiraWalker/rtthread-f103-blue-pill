@@ -1,0 +1,13 @@
+AHT20 one-shot MSH command — review and disposition
+
+Standards
+The frozen four-file patch was task-focused and contained no generated firmware in the source diff. The direction implicit in transaction(tx, rx, len) was identified as a low-risk contract readability issue. Added a one-line comment stating that exactly one buffer is non-null.
+
+Spec
+The initial bit-bang implementation relied on instruction latency for SDA hold after lowering SCL. A new GPIO fixture assertion detected the original defect (RED); the driver now confirms SCL electrically via GPIO input and holds SDA stable through the post-edge delay. The fixture also forces SCL low mid-frame and verifies bounded waiting, attempted STOP, no sample output, and clock/GPIO restoration. The README now distinguishes one fresh conversion after preflight from no reading on failure.
+
+Reverification
+All 11 host-mode scenarios and all 5 original regression tests passed after the changes. The rebuilt ELF exports the baseline commands plus aht20, and independently regenerates the delivered BIN (51,324 bytes; SHA-256 a66c596dd6fb96f363e52fe0205c75f25764618bd2352742fc9fe0f1e5f9c54f). Static SRAM layout is unchanged. The previous frozen review input and build are in pre-timing-review/.
+
+Physical deployment and acceptance
+No Flash write or reset was sent. Read-only SWD previously confirmed the current running Flash image matched the existing flashinfo BIN byte-for-byte. The new MSH command, bus edges and measurement are not yet tested through the real deployed shell.
