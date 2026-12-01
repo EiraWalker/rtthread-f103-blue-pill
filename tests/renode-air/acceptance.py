@@ -1,13 +1,34 @@
 """Focused console and peripheral assertions for the uninstrumented air release."""
 import re
 
-DEFAULT = ('Temperature: 22.64 C, Comfortable\nHumidity: 24.51 %RH, Very dry\n'
-           'CO2: 522 ppm, Excellent\n')
-RAW = 'aht20:\nTemperature: 22.64 C, Humidity: 24.51 %RH\n\nsc8:\nCO2: 522 ppm\n'
-PARTIAL = ('Temperature: unavailable (aht20: CRC mismatch)\nHumidity: unavailable\n'
-           'CO2: 522 ppm, Excellent\n')
-SC8_TIMEOUT = DEFAULT.replace('522 ppm, Excellent', 'unavailable (sc8: response timeout)')
-OUTSIDE = DEFAULT.replace('522 ppm, Excellent', '6000 ppm, Severe (outside 400-5000 ppm spec)')
+TITLE = 'INDOOR ENVIRONMENT'
+WIDTH = 56
+RULE = '-' * WIDTH
+RESET = '\x1b[0m'
+RATING_COLORS = {
+    'Unavailable': 244,
+    'Cold': 75, 'Slightly cool': 117, 'Comfortable': 42, 'Slightly warm': 221, 'Warm': 208, 'Hot': 196,
+    'Extremely dry': 202, 'Very dry': 214, 'Slightly dry': 222, 'Slightly humid': 81, 'Humid': 39,
+    'Excellent': 48, 'Good': 113, 'Acceptable': 229, 'Poor': 215, 'Very poor': 209, 'Bad': 203, 'Severe': 197,
+}
+DEFAULT = (('22.64', 'Comfortable'), ('24.51', 'Very dry'), ('522', 'Excellent'))
+UNAVAILABLE = ('N/A', 'Unavailable')
+SENSOR_TITLE = 'SENSOR READINGS'
+SENSOR_RULE = '-' * 50
+SENSOR_TABLES = {
+    'air-sensor': (('22.64', '24.51', '522'), None),
+    'air-sensor-partial': (('N/A', 'N/A', '522'), 'aht20: CRC mismatch'),
+    'air-sensor-cold': (('-12.50', '75.00', '522'), None),
+}
+USAGE = 'Usage: air [sensor | classify | watch | help]'
+UNKNOWN = f'air: unknown subcommand\n{USAGE}\n'
+DASHBOARDS = {
+    'air-default': (DEFAULT, None),
+    'air-partial': ((UNAVAILABLE, UNAVAILABLE, DEFAULT[2]), 'aht20: CRC mismatch'),
+    'air-co2-timeout': ((*DEFAULT[:2], UNAVAILABLE), 'sc8: response timeout'),
+    'air-co2-outside': ((*DEFAULT[:2], ('6000', 'Severe')), 'sc8: outside 400-5000 ppm spec'),
+    'air-cold': ((('-12.50', 'Cold'), ('75.00', 'Humid'), DEFAULT[2]), None),
+}
 TABLES = (
     ('Temperature (C)', (16, 20, 24, 26, 28),
      ('Cold', 'Slightly cool', 'Comfortable', 'Slightly warm', 'Warm', 'Hot')),
@@ -16,71 +37,171 @@ TABLES = (
     ('CO2 (ppm)', (600, 800, 1000, 1500, 2000, 3000),
      ('Excellent', 'Good', 'Acceptable', 'Poor', 'Very poor', 'Bad', 'Severe')),
 )
-COMMANDS = {
-    'air-default': 'air', 'air-sensor': 'air --sensor', 'air-classify': 'air --classify',
-    'air-help': 'air --help', 'msh-help': 'help', 'retired-aht20': 'aht20',
-    'retired-sc8': 'sc8', 'air-partial': 'air', 'air-co2-timeout': 'air',
-    'air-co2-outside': 'air', 'watch-first': 'air --watch',
+INVALID = {
+    'air-unknown': 'air bogus', 'air-extra-arg': 'air sensor extra',
+    'air-old-sensor': 'air --sensor', 'air-old-classify': 'air --classify',
+    'air-old-help': 'air --help', 'air-old-watch': 'air --watch',
 }
-WATCH = ('watch-before-next', 'watch-second', 'watch-stop', 'watch-idle')
+COMMANDS = {
+    'air-default': 'air', **dict.fromkeys(SENSOR_TABLES, 'air sensor'), 'air-classify': 'air classify',
+    'air-help': 'air help', 'msh-help': 'help', 'retired-aht20': 'aht20',
+    'retired-aht20-hw': 'aht20_hw', 'retired-sc8': 'sc8',
+    'air-partial': 'air', 'air-co2-timeout': 'air', 'air-co2-outside': 'air', 'air-cold': 'air',
+    **INVALID, 'watch-first': 'air watch',
+}
+PROFILES = {'air-sensor-partial': 'bad-crc', 'air-sensor-cold': 'cold',
+            'air-classify': 'ready', 'air-partial': 'bad-crc', 'air-co2-timeout': 'co2-silent', 'air-co2-outside': 'co2-outside',
+            'air-cold': 'cold', 'watch-first': 'ready'}
 
 
 def advance(seconds):
     return f'emulation RunFor "{seconds}"'
 
 
+WATCH_STEPS = {
+    'watch-before-next': (advance('4.500'),),
+    'watch-second': (advance('0.600'),),
+    'watch-stop': ('sysbus.usart1 WriteChar 0x03', advance('0.250')),
+    'watch-idle': (advance('5.000'),),
+}
+# Try the retired watch spelling last so it cannot swallow later commands on a RED baseline.
+CASES = (*(label for label in COMMANDS if label != 'air-old-watch'), *WATCH_STEPS, 'air-old-watch')
+
+
 def release_script(sc8, elf, out, fixtures):
     lines = sc8.machine(elf, 'release') + fixtures('ready')
     lines += sc8.capture(out, 'boot', [advance('0.250')])
-    for label, command in COMMANDS.items():
-        profiles = {'air-partial': 'bad-crc', 'air-co2-timeout': 'co2-silent',
-                    'air-co2-outside': 'co2-outside', 'watch-first': 'ready'}
-        if label in profiles:
-            lines += fixtures(profiles[label])
-        settle = '1.250' if label == 'air-co2-timeout' else '0.250'
-        lines += sc8.capture(out, label, [*sc8.base.rx_line(command), advance(settle)])
-    # Check for no samples before five seconds, then exactly one after the boundary.
-    for label, steps in zip(WATCH, (
-        [advance('4.500')], [advance('0.600')],
-        ['sysbus.usart1 WriteChar 0x03', advance('0.250')], [advance('5.000')],
-    ), strict=True):
+    # Capture the full second sample just after the five-second boundary, not before.
+    for label in CASES:
+        if label in PROFILES:
+            lines += fixtures(PROFILES[label])
+        if label in COMMANDS:
+            settle = '1.250' if label == 'air-co2-timeout' else '0.250'
+            steps = [*sc8.base.rx_line(COMMANDS[label]), advance(settle)]
+        else:
+            steps = WATCH_STEPS[label]
         lines += sc8.capture(out, label, steps)
     return lines
 
 
-def reply(sc8, out, label):
-    raw = (out / (label + '.uart')).read_bytes()
-    prefix = (COMMANDS[label] + '\r\n').encode('ascii') if label in COMMANDS else b''
-    prompt = (label in COMMANDS and label != 'watch-first') or label == 'watch-stop'
-    suffix = sc8.base.PROMPT if prompt else b''
-    sc8.fail(raw.startswith(prefix) and raw.endswith(suffix) and raw.count(sc8.base.PROMPT) == int(prompt),
-             f'{label}: wrong echo or prompt: {raw!r}')
-    return raw[len(prefix):len(raw) - len(suffix)].decode('ascii').replace('\r\n', '\n')
+def command_body(fail, raw, label, prompt, *, command=None, returns_to_prompt=True):
+    prefix = (command + '\r\n').encode('ascii') if command is not None else b''
+    suffix = prompt if returns_to_prompt else b''
+    fail(raw.startswith(prefix) and raw.endswith(suffix) and raw.count(prompt) == int(returns_to_prompt),
+         f'{label}: wrong echo or prompt: {raw!r}')
+    body = raw[len(prefix):len(raw) - len(suffix)]
+    fail(not re.search(rb'(?<!\r)\n|\r(?!\n)', body), f'{label}: expected CRLF in raw UART: {body!r}')
+    return body.decode('ascii').replace('\r\n', '\n')
+
+
+def styled(text, color, *, bold=False):
+    return f'\x1b[{"1;" if bold else ""}38;5;{color}m{text}{RESET}'
+
+
+def visible_line(fail, line, label):
+    # Only an immediately reset, single-field xterm foreground sequence is permitted.
+    visible = re.sub(r'\x1b\[(?:1;)?38;5;\d{1,3}m([ -~]*?)\x1b\[0m', r'\1', line)
+    fail(re.fullmatch(r'[ -~]*', visible), f'{label}: unexpected CSI or missing same-line reset: {line!r}')
+    return visible
+
+
+def verify_dashboard(fail, body, label, values=DEFAULT, diagnostic=None, *, elapsed=None):
+    lines = body.split('\n')
+    fail(len(lines) == (9 if diagnostic else 8) and lines[0] == '' and lines[-1] == '',
+         f'{label}: expected initial blank line and one dashboard, got {body!r}')
+    visible_title = TITLE if elapsed is None else f'{TITLE}{elapsed:>{WIDTH - len(TITLE)}}'
+    raw_title = styled(TITLE, 254, bold=True)
+    if elapsed is not None:
+        raw_title += ' ' * (WIDTH - len(TITLE) - len(elapsed)) + styled(elapsed, 247)
+    expected_rows = []
+    visible_rows = []
+    for (name, units), (value, rating) in zip((('Temperature', 'C'), ('Humidity', '%RH'), ('CO2', 'ppm')),
+                                              values, strict=True):
+        fields = (f'{name:<12}', f'{value:>8}', f'{units:<5}', f'{rating:>25}')
+        visible_rows.append('  '.join(fields))
+        expected_rows.append('  '.join((styled(fields[0], 253), styled(fields[1], 255, bold=True),
+                                        styled(fields[2], 247), styled(fields[3], RATING_COLORS[rating]))))
+    expected_visible = [visible_title, RULE, *visible_rows, RULE]
+    expected_raw = [raw_title, styled(RULE, 240), *expected_rows, styled(RULE, 240)]
+    for index, (line, expected_text, expected_csi) in enumerate(zip(lines[1:7], expected_visible, expected_raw,
+                                                                    strict=True), 1):
+        visible = visible_line(fail, line, label)
+        fail(visible == expected_text, f'{label}: dashboard line {index}: expected {expected_text!r}, got {visible!r}')
+        fail(line == expected_csi, f'{label}: dashboard line {index}: expected ANSI {expected_csi!r}, got {line!r}')
+    if diagnostic is not None:
+        fail(visible_line(fail, lines[-2], label) == diagnostic,
+             f'{label}: expected diagnostic {diagnostic!r} after the dashboard, got {lines[-2]!r}')
 
 
 def verify_tables(fail, body):
-    lines = [' '.join(line.split()) for line in body.splitlines() if line.strip()]
-    headings = [heading + ':' for heading, *_ in TABLES]
-    present = [line for line in lines if line in headings]
-    fail(present == headings, f'air-classify: expected headings {headings!r}, got {present!r}')
     row_re = re.compile(r'(<\s*\d+|>=\s*\d+|\d+\s*-\s*\d+)\s+(\S.*)')
-    for index, (heading, edges, names) in enumerate(TABLES):
-        start = lines.index(headings[index]) + 1
-        end = lines.index(headings[index + 1]) if index + 1 < len(headings) else len(lines)
+    headings = [heading + ':' for heading, *_ in TABLES]
+    unavailable = 'Sensor read failed: Unavailable'
+    convention = 'Ranges include the lower bound and exclude the upper bound.'
+    expected = []
+    for heading, (_, edges, names) in zip(headings, TABLES, strict=True):
+        expected.append(heading)
         ranges = (f'<{edges[0]}', *(f'{a}-{b}' for a, b in zip(edges, edges[1:])), f'>={edges[-1]}')
-        expected = list(zip(ranges, names, strict=True))
-        rows = [(match[1].replace(' ', ''), match[2]) for line in lines[start:end]
-                if (match := row_re.fullmatch(line))]
-        fail(rows == expected, f'air-classify: {heading}: expected {expected!r}, got {rows!r}')
-    fail(sum(row_re.fullmatch(line) is not None for line in lines) == sum(len(t[2]) for t in TABLES),
-         'air-classify: extra classification rows')
+        expected.extend(zip(ranges, names, strict=True))
+    expected.extend((unavailable, convention))
+    observed = []
+    for raw in body.splitlines():
+        line = ' '.join(visible_line(fail, raw, 'air-classify').split())
+        if line in headings or line == convention:
+            observed.append(line)
+        elif line == unavailable:
+            observed.append(line)
+            fail(raw.endswith(styled('Unavailable', RATING_COLORS['Unavailable'])),
+                 f'air-classify: wrong Unavailable color or missing reset: {raw!r}')
+        elif match := row_re.fullmatch(line):
+            rating = match[2]
+            observed.append((match[1].replace(' ', ''), rating))
+            fail(rating in RATING_COLORS and raw.endswith(styled(rating, RATING_COLORS[rating])),
+                 f'air-classify: missing rating color or reset before newline: {raw!r}')
+    fail(observed == expected, f'air-classify: wrong headings/rating bands: expected {expected!r}, got {observed!r}')
 
 
-def verify_watch_sample(fail, body, label):
-    header = re.fullmatch(r'={11}elapsed (\d{2}):([0-5]\d):([0-5]\d)={11}\n' + re.escape(DEFAULT), body)
-    fail(header, f'{label}: expected an elapsed heading and one rated sample, got {body!r}')
-    hh, mm, ss = map(int, header.groups())
-    return hh * 3600 + mm * 60 + ss
+def verify_sensor_table(fail, body, label, values, diagnostic):
+    lines = body.splitlines()
+    expected = [
+        '', SENSOR_TITLE, SENSOR_RULE, 'Sensor    Parameter          Value    Unit', SENSOR_RULE,
+        f'AHT20     Temperature       {values[0]:>6}    C',
+        f'          Humidity          {values[1]:>6}    %RH',
+        f'SC8       CO2               {values[2]:>6}    ppm',
+        SENSOR_RULE,
+    ]
+    if diagnostic:
+        expected.append(diagnostic)
+    fail(body.endswith('\n') and [visible_line(fail, line, label) for line in lines] == expected,
+         f'{label}: expected aligned sensor table {expected!r}, got {body!r}')
+    fail(lines[1] == styled(SENSOR_TITLE, 254, bold=True)
+         and all(lines[i] == styled(SENSOR_RULE, 240) for i in (2, 4, 8)),
+         f'{label}: sensor title and rules must match dashboard styling')
+    for line, (sensor, param, value, unit) in zip(lines[5:8], (
+        ('AHT20', 'Temperature', values[0], 'C'), ('', 'Humidity', values[1], '%RH'),
+        ('SC8', 'CO2', values[2], 'ppm'),
+    ), strict=True):
+        spans = re.findall(r'\x1b\[((?:1;)?38;5;\d+)m([ -~]*?)\x1b\[0m', line)
+        observed = [(c, token.strip()) for c, token in spans if token.strip()]
+        wanted = [('38;5;51', sensor)] if sensor else []
+        wanted += [('38;5;255', param), ('1;38;5;255', value), ('38;5;247', unit)]
+        fail(observed == wanted, f'{label}: wrong color, reset, or sensor grouping: {line!r}')
+
+
+def verify_help(fail, body, label):
+    lines = body.splitlines()
+    fail(lines and lines[0] == USAGE and all(re.search(r'^\s*air ' + subcommand + r'\b', body, re.M)
+                                            for subcommand in ('sensor', 'classify', 'watch', 'help'))
+         and 'Ctrl+C' in body and not re.search(r'\bair --(?:sensor|classify|watch|help)\b', body),
+         f'{label}: incomplete usage, subcommands or cancellation instructions: {body!r}')
+
+
+def verify_invalid(fail, body, label):
+    fail(body.startswith(UNKNOWN), f'{label}: expected {UNKNOWN!r} at the start, got {body!r}')
+    # FinSH may append its standard negative-status line after the optional full help text.
+    usage = re.sub(r'air: command failed -[1-9]\d*\.\n\Z', '', body.removeprefix('air: unknown subcommand\n'))
+    if usage != USAGE + '\n':
+        verify_help(fail, usage, label)
 
 
 def monitor_reports(sc8, out, labels, padding):
@@ -103,52 +224,48 @@ def monitor_reports(sc8, out, labels, padding):
 
 def verify(sc8, out, padding):
     fail, base = sc8.fail, sc8.base
-    labels = ['boot', *COMMANDS, *WATCH]
+    labels = ['boot', *CASES]
     usart2, gpio = monitor_reports(sc8, out, labels, padding)
     results = [sc8.verify_boot(out, usart2, gpio)]
-    mode_by_case = {'air-default': 0, 'air-sensor': 0, 'air-partial': 0, 'air-co2-timeout': 3,
-                    'air-co2-outside': 1, 'watch-first': 0, 'watch-second': 0}
+    sampled = {*DASHBOARDS, *SENSOR_TABLES, 'watch-first', 'watch-second'}
+    modes = {'air-co2-timeout': 3, 'air-co2-outside': 1}
     responses = {0: sc8.SAMPLE, 1: sc8.OUTSIDE, 3: ''}
-    error_outputs = {'air-partial': PARTIAL, 'air-co2-timeout': SC8_TIMEOUT}
-    for label in labels[1:]:
-        body = reply(sc8, out, label)
+    frames = {'air-partial': base.BAD_CRC, 'air-cold': base.COLD,
+              'air-sensor-partial': base.BAD_CRC, 'air-sensor-cold': base.COLD}
+    for label in CASES:
+        raw = (out / (label + '.uart')).read_bytes()
+        returns = (label in COMMANDS and label != 'watch-first') or label == 'watch-stop'
+        body = command_body(fail, raw, label, base.PROMPT, command=COMMANDS.get(label), returns_to_prompt=returns)
         result = {'name': label, 'uart': f'{label}.uart'}
-        if label in ('air-default', 'air-sensor', 'air-co2-outside'):
-            expected = {'air-default': DEFAULT, 'air-sensor': RAW, 'air-co2-outside': OUTSIDE}[label]
-            # Permit an empty framing line before the first sensor section.
-            actual = body.removeprefix('\n') if label == 'air-sensor' else body
-            fail(actual == expected, f'{label}: expected {expected!r}, got {body!r}')
+        if label in DASHBOARDS:
+            verify_dashboard(fail, body, label, *DASHBOARDS[label])
+        elif label in SENSOR_TABLES:
+            verify_sensor_table(fail, body, label, *SENSOR_TABLES[label])
         elif label == 'air-classify':
             verify_tables(fail, body)
         elif label == 'air-help':
-            fail(re.search(r'^Usage:\s+air\b', body, re.M) and all(
-                re.search(r'^\s*air\s+' + flag + r'\b', body, re.M)
-                for flag in ('--sensor', '--classify', '--watch', '--help')) and 'Ctrl+C' in body,
-                f'{label}: incomplete usage, switches or cancellation instructions: {body!r}')
+            verify_help(fail, body, label)
         elif label == 'msh-help':
             listed = set(re.findall(r'^(\S+)\s+-', body, re.M))
-            fail({'air', 'aht20_hw'} <= listed and listed.isdisjoint({'aht20', 'sc8', 'sc8_unity', 'aht20_unity'}),
+            fail('air' in listed and listed.isdisjoint({'aht20', 'aht20_hw', 'sc8', 'sc8_unity', 'aht20_unity'}),
                  f'{label}: wrong registered commands: {sorted(listed)!r}')
         elif label.startswith('retired-'):
             expected = COMMANDS[label] + ': command not found.\n'
             fail(body == expected, f'{label}: expected {expected!r}, got {body!r}')
-        elif label in error_outputs:
-            expected = error_outputs[label]
-            fail(re.fullmatch(re.escape(expected) + r'(?:air: command failed -[1-9]\d*\.\n)?', body),
-                 f'{label}: expected {expected!r}, got {body!r}')
+        elif label in INVALID:
+            verify_invalid(fail, body, label)
         elif label in ('watch-first', 'watch-second'):
-            elapsed = verify_watch_sample(fail, body, label)
-            expected = 0 if label == 'watch-first' else 5
-            fail(elapsed == expected, f'{label}: expected {expected} s elapsed, got {elapsed} s')
-            result['elapsed_seconds'] = elapsed
+            seconds = 0 if label == 'watch-first' else 5
+            verify_dashboard(fail, body, label, elapsed=f'elapsed 00:00:{seconds:02}')
+            result['elapsed_seconds'] = seconds
         elif label == 'watch-stop':
             fail(body == 'air: watch stopped\n', f'{label}: expected Ctrl+C stop, got {body!r}')
         else:
             fail(not body, f'{label}: unexpected watch output: {body!r}')
-        mode = mode_by_case.get(label)
+        mode = modes.get(label, 0) if label in sampled else None
         result['sc8'] = sc8.verify_bus(label, usart2[label], sc8.REQUEST if mode is not None else '',
                                       responses.get(mode, ''), (mode,) if mode is not None else ())
-        frame = base.BAD_CRC if label == 'air-partial' else base.WARM
+        frame = frames.get(label, base.WARM)
         bus = (base.STATUS, base.TRIGGER, base.BUSY, frame) if mode is not None else ()
         fail(gpio[label] == ('44444444', '0000', ';'.join(bus)),
              f'{label}: unexpected AHT20 GPIOB state or bus events: {gpio[label]!r}')

@@ -12,6 +12,9 @@ group = DefineGroup('Applications', src, depend = [''], CPPPATH = CPPPATH)
 
 list = os.listdir(cwd)
 for item in list:
+    # Retain the legacy hardware-I2C diagnostic source for historical images only.
+    if item == 'aht20_hw':
+        continue
     if os.path.isfile(os.path.join(cwd, item, 'SConscript')):
         group = group + SConscript(os.path.join(item, 'SConscript'))
 

@@ -15,23 +15,40 @@ import sys
 HERE = Path(__file__).resolve().parent
 SC8_RUNNER = HERE.parent / 'renode-sc8' / 'run.py'
 sys.dont_write_bytecode = True
+from acceptance import COMMANDS, command_body, verify_dashboard, verify_help
+
 spec = importlib.util.spec_from_file_location('sc8_harness', SC8_RUNNER)
 sc8 = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = sc8
 spec.loader.exec_module(sc8)
 base = sc8.base
 AIR = base.ROOT / 'air'
-IMAGES = {
-    'initial': (AIR / 'initial-candidate/rtthread-blue-pill-air.elf',
-                '96131cacb12f493560e586ea039904ace368e6853f4240bbd49f69ba3c80d998'),
-    'final': (AIR / 'rtthread-blue-pill-air.elf',
-              '65a45fddb93469bf94944c77a0819d1e580706cd4020ba8ea34b6dc8de881633'),
-}
+INITIAL = (AIR / 'initial-candidate/rtthread-blue-pill-air.elf',
+           '96131cacb12f493560e586ea039904ace368e6853f4240bbd49f69ba3c80d998')
+FINAL = AIR / 'rtthread-blue-pill-air.elf'
+RECEIPT = AIR / 'image-verification.json'
+IMAGES = ('initial', 'final')
+WATCH_COMMAND = {'initial': 'air --watch', 'final': COMMANDS['watch-first']}
+HELP_COMMAND = {'initial': 'air --help', 'final': COMMANDS['air-help']}
 PHASES = ('boot', 'watch-first', 'handoff', 'idle', 'help-after-idle')
 READBACKS = ('before_write', 'immediately_after_write', 'after_resume', 'after_help')
-SAMPLE = (b'Temperature: 22.64 C, Comfortable\r\n'
-          b'Humidity: 24.51 %RH, Very dry\r\n'
-          b'CO2: 522 ppm, Excellent\r\n')
+INITIAL_SAMPLE = (b'Temperature: 22.64 C, Comfortable\r\n'
+                  b'Humidity: 24.51 %RH, Very dry\r\n'
+                  b'CO2: 522 ppm, Excellent\r\n')
+
+
+def image_identity(image):
+    if image == 'initial':
+        return INITIAL
+    receipt = json.loads(RECEIPT.read_text(encoding='utf-8'))
+    try:
+        artifact = receipt['artifacts']['elf']
+        filename, sha = artifact['file'], artifact['sha256']
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f'Invalid ELF artifact record in {RECEIPT}') from exc
+    sc8.fail(filename == FINAL.name and isinstance(sha, str) and re.fullmatch(r'[0-9a-f]{64}', sha),
+             f'Invalid final ELF filename or SHA-256 in {RECEIPT}')
+    return FINAL, sha
 
 
 def handoff_address(nm_output):
@@ -63,14 +80,14 @@ def loader_padding(program_headers):
     return allowed
 
 
-def script(elf, out, address):
+def script(elf, out, address, image):
     read = f'sysbus ReadByte {address}'
     steps = (
         ['emulation RunFor "1.250"'],
-        [*base.rx_line('air --watch'), 'emulation RunFor "0.250"'],
+        [*base.rx_line(WATCH_COMMAND[image]), 'emulation RunFor "0.250"'],
         [read, f'sysbus WriteByte {address} 0x01', read, 'emulation RunFor "0.250"', read],
         ['emulation RunFor "5.250"'],
-        [*base.rx_line('air --help'), 'emulation RunFor "0.250"', read],
+        [*base.rx_line(HELP_COMMAND[image]), 'emulation RunFor "0.250"', read],
     )
     lines = sc8.machine(elf, 'release') + [
         'sysbus.gpioPortB SetScenario "ready"', 'sysbus WriteDoubleWord 0x60000020 0',
@@ -98,9 +115,13 @@ def verify(out, image, allowed_warnings):
     aht = {row[0]: row[1:] for row in aht_rows}
     sc8.verify_boot(out, sensor, aht)
     uart = {name: (out / (name + '.uart')).read_bytes() for name in PHASES[1:]}
-    expected_header = b'elapsed 00:00:00' if green else b'uptime 00:00:01'
-    sc8.fail(uart['watch-first'] == b'air --watch\r\n===========' + expected_header + b'===========\r\n' + SAMPLE,
-             f'First report must complete exactly once before injection: {uart["watch-first"]!r}')
+    if green:
+        body = command_body(sc8.fail, uart['watch-first'], 'watch-first', base.PROMPT,
+                            command=WATCH_COMMAND[image], returns_to_prompt=False)
+        verify_dashboard(sc8.fail, body, 'watch-first', elapsed='elapsed 00:00:00')
+    else:
+        sc8.fail(uart['watch-first'] == b'air --watch\r\n===========uptime 00:00:01===========\r\n' + INITIAL_SAMPLE,
+                 f'Initial first report must complete exactly once before injection: {uart["watch-first"]!r}')
     readbacks = [int(m, 16) for m in re.findall(r'^\s*0x(0{0,7}[01])[ \t]*$', monitor, re.M)]
     expected = [0, 1, 0, 0] if green else [0, 1, 1, 1]
     sc8.fail(readbacks == expected, f'Wrong handoff readbacks: expected {expected}, got {readbacks}')
@@ -110,15 +131,12 @@ def verify(out, image, allowed_warnings):
         sc8.fail(uart['handoff'] == base.PROMPT + b'\r\n' + base.PROMPT,
                  f'Expected completion and RX-reset prompts: {uart["handoff"]!r}')
         sc8.fail(not uart['idle'], f'Watch emitted output after handoff: {uart["idle"]!r}')
-        help_text = uart['help-after-idle']
-        sc8.fail(help_text.startswith(b'air --help\r\nUsage: air [--sensor | --classify | --watch | --help]\r\n')
-                 and b'(elapsed); Ctrl+C to stop\r\n' in help_text
-                 and help_text.endswith(b'  air --help      Show this help\r\n' + base.PROMPT)
-                 and help_text.count(base.PROMPT) == 1,
-                 f'Shell did not run air --help and return to the prompt: {help_text!r}')
+        body = command_body(sc8.fail, uart['help-after-idle'], 'help-after-idle', base.PROMPT,
+                            command=HELP_COMMAND[image])
+        verify_help(sc8.fail, body, 'help-after-idle')
     else:
         sc8.fail(not uart['handoff'] and not uart['help-after-idle']
-                 and uart['idle'] == b'===========uptime 00:00:06===========\r\n' + SAMPLE,
+                 and uart['idle'] == b'===========uptime 00:00:06===========\r\n' + INITIAL_SAMPLE,
                  f'Initial image did not reproduce continued sampling with no prompt or help reply: {uart!r}')
     for phase in PHASES[1:]:
         sampled = phase == 'watch-first' or (phase == 'idle' and not green)
@@ -132,11 +150,11 @@ def verify(out, image, allowed_warnings):
 
 
 def run(image, out):
-    elf, expected_sha = IMAGES[image]
-    sc8.fail(base.digest(elf) == expected_sha, f'Unexpected ELF identity: {elf}')
-    inputs = (Path(__file__), SC8_RUNNER, sc8.OLD / 'run_tests.py',
-              sc8.OLD / 'blue-pill.repl', sc8.REPL, *sc8.MODELS)
+    inputs = (Path(__file__), HERE / 'acceptance.py', SC8_RUNNER, sc8.OLD / 'run_tests.py',
+              sc8.OLD / 'blue-pill.repl', sc8.REPL, *sc8.MODELS, *((RECEIPT,) if image == 'final' else ()))
     input_hashes = {path: base.digest(path) for path in inputs}
+    elf, expected_sha = image_identity(image)
+    sc8.fail(base.digest(elf) == expected_sha, f'Unexpected ELF identity: {elf}')
     nm = base.ROOT / 'workspace/toolchain/bin/arm-none-eabi-nm.exe'
     nm_cmd = [str(nm), '--defined-only', '-S', str(elf)]
     nm_raw = subprocess.check_output(nm_cmd, timeout=15)
@@ -151,7 +169,7 @@ def run(image, out):
     (out / 'symbols.txt').write_bytes(nm_raw)
     (out / 'program-headers.txt').write_bytes(headers)
     resc = out / 'run.resc'
-    resc.write_text(script(elf, out, address), encoding='utf-8')
+    resc.write_text(script(elf, out, address, image), encoding='utf-8')
     args = [str(base.TOOL), '--disable-gui', '--console', '--plain', '--hide-analyzers',
             '--config', str(out / 'renode.config'), '-e', f'include {base.monitor_path(resc)}; quit']
     summary = dict(image=image, elf=elf.relative_to(base.ROOT).as_posix(), elf_sha256=expected_sha,

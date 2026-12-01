@@ -3,17 +3,16 @@
   "artifacts": {
     "elf": {
       "file": "rtthread-blue-pill-air.elf",
-      "sha256": "65a45fddb93469bf94944c77a0819d1e580706cd4020ba8ea34b6dc8de881633"
+      "sha256": "8f75d4b1470855e832e7349ff01bd8dd885c99037ea2b2f00336b676562847fe"
     },
     "bin": {
       "file": "rtthread-blue-pill-air.bin",
-      "sha256": "f096c37a7dccf9933983b05fba2cf0adfd4acbb2414d00a0f42962e286b4cd2e"
+      "sha256": "6ef233f93307ff8449a3ff88cfa58416b099b39734166b0cbce7b11724a11e41"
     }
   },
-  "bin_bytes": 58788,
+  "bin_bytes": 56216,
   "build_symbols": {
     "exports": [
-      "aht20_hw",
       "air",
       "clear",
       "flashinfo",
@@ -25,7 +24,7 @@
       "temp",
       "version"
     ],
-    "reset": "0x80034b1",
+    "reset": "0x8003789",
     "static_sram_end": "0x20002520"
   },
   "removed_source_sha256": {
@@ -37,14 +36,16 @@
     "applications/drivers/sc8.c": "cd16f46ea68d4591ecd30ca550e7565736d66c69b4e0dc1e285951e82a4e173f",
     "applications/drivers/aht20.h": "c8e24fe5e9d0ddc4467c0a23858bd77275ef63d24e2e15e992466345806f8955",
     "applications/drivers/sc8.h": "788b9f2a78629afdb12607610092b533e488b87368c71972d0530437a3a06917",
-    "applications/environment/env_classify.c": "81ed65f29eca453753de4f0bfd497083bb747e41ee4528a7d01beea5816b46dc",
-    "applications/environment/env_classify.h": "eb361b7379e1bc21f9f16f9b6b519828855fceeac90ac69c9ff50b327e2efee7",
+    "applications/environment/env_classify.c": "7aff268368eba8926919b2871587a7559dd7ccca872fd989e938b81925bc5815",
+    "applications/environment/env_classify.h": "3bf01121e2dfc4434aeb32a9e8a401f1355364506e2ad91a305a97dbaceb5728",
     "applications/environment/env_service.c": "99966ac3dd28e53955f32917beca13f80c2cb6e8189c2c096e9017c7d655b740",
     "applications/environment/env_service.h": "b832101f150107201f888eccd4525c337f251a09325bba1615037c898c9e2675",
-    "applications/commands/env_cmd.c": "77286b769b814911f15390ab24a2498dd9e3520e2d812ae1e19f7b3823151d93",
-    "applications/SConscript": "8fb010708f07067bcd40bc7fd08c3f651aebc99637d9e7dbcddb9881dbc58af4",
+    "applications/commands/env_cmd.c": "ac8a0fb8f8db728b21c74a46ee9d5b663a7c1833aafdd7ab7897ca4b191229d2",
+    "applications/SConscript": "3d3b8f160a6ab7c9188be0783c363cbd52667960d22db6a45da1957c6f8e48ba",
     "st_usb_cdc/st_cdc_console.c": "43a62d3ec8303cc1726ef20dfe5c0907bdc539b3363fa65cc3699b952c321d4b",
-    "st_usb_cdc/st_cdc_console.h": "f68e16b57254f182e6f8cbcdae53c37ad2c2f304f011cf0fa8ee6cae4fedeec5",
+    "st_usb_cdc/st_cdc_console.h": "f68e16b57254f182e6f8cbcdae53c37ad2c2f304f011cf0fa8ee6cae4fedeec5"
+  },
+  "legacy_unlinked_sha256": {
     "applications/aht20_hw/aht20_hw.c": "8b7678c10253293b5227e9ced3fe62f0ccb2031e6705292f2ed49ed29fdbf6f0",
     "applications/aht20_hw/SConscript": "0e7cb36edde5723e76ab1794f37ad1e005de1ea5f805dbfa96616dd6c0683e58",
     "packages/stm32f1_hal_driver-latest/Src/stm32f1xx_hal_i2c.c": "beb83cfbcbfed8ce30d58f810b3510dfaab584ddb5468c1d0e852b343b98eb9c"

@@ -1,14 +1,14 @@
 # Renode hardware AHT20 verification
 
-Run from the Blue Pill project root. Neither gate connects to or flashes the physical board.
+This is a historical suite. The current `air` firmware no longer builds or registers `aht20_hw`; test that removal with [the current air gate](../renode-air/README.md). Neither gate connects to or flashes the physical board.
+
+From the project root, rerun the release suite on the frozen `sc8-aht20` ELF:
 
 ```powershell
-python tests/renode-aht20-hw/build_unity.py --out sc8-aht20/renode-aht20-hw/new-unity-build
-python tests/renode-aht20-hw/run.py unity --elf sc8-aht20/renode-aht20-hw/new-unity-build/rtthread-blue-pill-aht20-hw-unity-renode.elf
 python tests/renode-aht20-hw/run.py release
 ```
 
-Without `--elf`, `release` tests the frozen `sc8-aht20` ELF. Each gate accepts `--out` to supply a new evidence directory. The runner checks the frozen release digest; evidence packets include the actual ELF/BIN digests, Renode version, raw USART1 output and model/monitor logs. `build_unity.py` builds in a scratch copy of the production BSP, links the actual HAL, hardware and software AHT20 sources, and adds Unity only to its separate test image.
+The runner checks the frozen release digest; evidence packets include the actual ELF/BIN digests, Renode version, raw USART1 output and model/monitor logs. You can use `run.py unity --elf PATH` with an existing historical Unity ELF. To rebuild it, `build_unity.py` requires a historical BSP containing both standalone AHT20 commands, not the current `air` BSP.
 
 ## Results
 

@@ -50,7 +50,7 @@ def flash_padding(elf):
     return padding
 
 
-def run(elf, out, renode, interactive, fixture, expected_sha):
+def run(elf, out, renode, interactive, fixture, expected_sha, live_uart=False):
     from acceptance import release_script, verify
 
     sc8.fail(elf.is_file(), f'ELF missing: {elf}')
@@ -71,11 +71,16 @@ def run(elf, out, renode, interactive, fixture, expected_sha):
     include = f'include {base.monitor_path(resc)}'
     if interactive:
         lines = (sc8.machine(elf, 'release') + fixture_commands(fixture)
-                 + ['include ' + base.monitor_path(HERE / 'monitor.py'),
-                    base.capture_uart(out / 'interactive.uart'), 'showAnalyzer sysbus.usart1', 'start'])
+                 + [base.capture_uart(out / 'interactive.uart')])
+        if live_uart:
+            lines.append('showAnalyzer sysbus.usart1')
+        else:
+            args += ['--disable-gui', '--hide-analyzers']
+        lines.append('start')
         resc.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-        print('In the Monitor, enter air_send "air" (or air_send "air --watch"). '
-              'Read MSH output in the USART1 analyzer. air_stop sends Ctrl+C; quit exits Renode.', flush=True)
+        print('In the Renode Monitor, enter: uart_connect sysbus.usart1\n'
+              'Then type MSH commands directly (e.g. air sensor). '
+              'Press Escape twice to return to the Monitor; quit exits Renode.', flush=True)
         subprocess.run([*args, '-e', include], cwd=out, check=True)
         return
 
@@ -120,14 +125,17 @@ def main():
     parser.add_argument('--out', type=Path, help='new evidence directory (default: unique run under tests/renode-air/out)')
     parser.add_argument('--renode', type=Path, default=base.TOOL)
     parser.add_argument('--expect-sha256', help='reject an unexpected ELF before launch')
-    parser.add_argument('--interactive', action='store_true', help='open the USART1 analyzer and Renode Monitor')
+    parser.add_argument('--interactive', action='store_true', help='open the Renode Monitor for uart_connect sysbus.usart1')
+    parser.add_argument('--live-uart', action='store_true', help='also open a separate USART1 analyzer for debugging')
     parser.add_argument('--fixture', choices=FIXTURES, help='interactive fixture (default: ready)')
     args = parser.parse_args()
     if args.fixture and not args.interactive:
         parser.error('--fixture requires --interactive')
+    if args.live_uart and not args.interactive:
+        parser.error('--live-uart requires --interactive')
     try:
         run(args.elf.resolve(), args.out.resolve() if args.out else None, args.renode.resolve(),
-            args.interactive, args.fixture or 'ready', args.expect_sha256)
+            args.interactive, args.fixture or 'ready', args.expect_sha256, args.live_uart)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'FAIL: {exc}', file=sys.stderr)
         return 1

@@ -11,7 +11,7 @@ python .\tests\renode-air\run.py --renode 'C:\Tools\Renode\Renode.exe'
 python .\tests\renode-air\run.py --renode 'C:\Tools\Renode\Renode.exe' --interactive
 ```
 
-See [the Renode guide](tests/renode-air/README.md) for the expected 16 checkpoints, interactive controls, and repeatable sensor fixtures. No physical device is needed or accessed by these commands.
+See [the Renode guide](tests/renode-air/README.md) for the dashboard checkpoints, interactive controls, and repeatable sensor fixtures. No physical device is needed or accessed by these commands.
 
 ## Build the firmware from source
 
@@ -34,7 +34,7 @@ try {
 } finally { Pop-Location }
 ```
 
-The build creates `rt-thread.elf` and `rtthread.bin` in the BSP. To test your rebuilt image without replacing the frozen candidate, pass that ELF with `--elf` to `tests/renode-air/run.py`. The console diagnostics embed a source path, so a different checkout location can change even the BIN. Both the pinned ELF and a clean rebuild from the staged tree passed all 16 Renode checkpoints. A successful build or Renode PASS is not a flash authorization.
+The build creates `rt-thread.elf` and `rtthread.bin` in the BSP. To test your rebuilt image without replacing the frozen candidate, pass that ELF with `--elf` to `tests/renode-air/run.py`. The console diagnostics embed a source path, so a different checkout location can change even the BIN. A successful build or Renode PASS is not a flash authorization.
 
 ## Provenance and historical resources
 

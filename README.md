@@ -38,11 +38,11 @@ python .\blue_pill_flash_capacity.py --probe-serial 'YOUR_ST_LINK_SERIAL' --writ
 
 The write test refuses an unknown lower image or nonblank upper Flash. It backs up the board, probes the last page, verifies two upper-block patterns without changing the lower block, restores the pre-test bytes, and sends reset. Do not unplug the board or use another SWD client during the run. Keep `capacity-test-runs/` private: it can contain raw Flash snapshots. If the script reports that restoration could not be confirmed, retain the backup and logs and investigate before erasing anything else.
 
-## `air` command (pre-flash candidate)
+## `air` command (installed and boot-verified)
 
-The active BSP now builds `air/rtthread-blue-pill-air.elf` and `.bin`, replacing the standalone `aht20` and `sc8` MSH commands while retaining `aht20_hw`. See [air/README.md](air/README.md) for the command contract and the local Renode acceptance instructions. The installed image is still the preceding release documented below.
+The current firmware is frozen at `air/rtthread-blue-pill-air.elf` and `.bin`. Use `air` for both sensors; the standalone `aht20`, `sc8` and `aht20_hw` commands are not exported. See [air/README.md](air/README.md) for the verified SWD deployment, usage, and Renode acceptance.
 
-## Combined sensor commands (installed and boot-verified)
+## Combined sensor commands (previous deployment)
 
 The combined release ELF/BIN are in `sc8-aht20/`; `tests/verify_sensor_image.py` checks the load image, MSH exports and unchanged software-AHT20 source. The authorized SWD deployment erased only pages 0–54, independently verified all 56,012 image bytes and the unchanged remainder of Flash, and confirmed the new boot vectors and advancing RT-Thread scheduler tick after reset. See `sc8-aht20/board-deployment/20261201-005924-197034-program/receipt.json`. Sensor readings and the physical MSH transport are separate acceptance checks.
 

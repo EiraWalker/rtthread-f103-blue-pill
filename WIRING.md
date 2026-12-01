@@ -23,7 +23,7 @@
 | SCL | PB6 |
 | SDA | PB7 |
 
-I²C 7 位地址 `0x38`。SCL 和 SDA 应上拉到 3.3 V；先检查模块是否已有上拉，避免把数据线上拉到 5 V。`air` 使用软件 I²C，`aht20_hw` 使用 I2C1；两者接线相同，不并行运行。
+I²C 7 位地址 `0x38`。SCL 和 SDA 应上拉到 3.3 V；先检查模块是否已有上拉，避免把数据线上拉到 5 V。当前 `air` 固件使用软件 I²C，移除旧的 `aht20_hw` 命令不影响接线。
 
 ## SC8-CO2-5K → Blue Pill（USART2）
 
@@ -37,13 +37,13 @@ I²C 7 位地址 `0x38`。SCL 和 SDA 应上拉到 3.3 V；先检查模块是否
 | `GND`（7） | Blue Pill GND 和 SC8 电源 GND | 共地 |
 | 其余引脚 | 不接 | 本项目不使用 |
 
-UART 是 **3.3 V TTL**（不是 5 V 逻辑或 RS-232），`9600 8N1`。首次主动查询会停止 SC8 的自动串口输出，重新给传感器上电才恢复；此后 `air` 和 `air --watch` 仍可主动查询。SC8 的 5 V 供电不是 UART 信号电压。
+UART 是 **3.3 V TTL**（不是 5 V 逻辑或 RS-232），`9600 8N1`。首次主动查询会停止 SC8 的自动串口输出，重新给传感器上电才恢复；此后 `air` 和 `air watch` 仍可主动查询。SC8 的 5 V 供电不是 UART 信号电压。
 
 ## MSH 控制台与验收
 
 - **板载 USB CDC**：用 Blue Pill 自己的 Micro-USB 数据口连接电脑，识别对应 COM 口后再打开。ST-LINK 连接成功不代表该口已枚举。
 - **备用 USART1**：3.3 V 逻辑 USB–TTL 适配器的 RX 接 PA9、TX 接 PA10、GND 共地；目标已有供电时不接适配器 VCC。使用 `115200 8N1`，不启用流控，不要占用 SC8 所在的 PA2/PA3。
-- 实板先用 `help` 检查运行固件的命令。对于 `air` 固件，用 `air --sensor` 分别核对两颗传感器，`air --watch` 每 5 秒输出，发送 Ctrl+C 停止。
+- 实板先用 `help` 检查运行固件的命令。对于 `air` 固件，用 `air sensor` 分别核对两颗传感器，`air watch` 每 5 秒输出，发送 Ctrl+C 停止。仪表盘在启用 ANSI 256 色、使用等宽字体的终端中显示配色。
 - 不接硬件也可做功能验收：见 [Renode 运行步骤](tests/renode-air/README.md)。模拟不验证供电、实际读数、电气时序或 USB 枚举。
 
 参考：[STM32F103x8/xB 数据手册](https://www.st.com/resource/en/datasheet/stm32f103r8.pdf)、[奥松 AHT20 规格书](https://www.aosong.com/userfiles/files/media/AHT20%20%E8%8B%B1%E6%96%87%E7%89%88%E8%AF%B4%E6%98%8E%E4%B9%A6%20A0%2020201222.pdf)、`SC8-CO2-5KV1.4_datasheets.pdf`（模块手册，§4、§5、§8）。
