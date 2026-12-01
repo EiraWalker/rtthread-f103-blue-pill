@@ -4,6 +4,10 @@
 
 The current tracked source is `workspace/rt-thread-temp/`. The `air` candidate builds from that tree. Older sections keep historical board and workspace context; references to local captures, caches, and deployment receipts are not dependencies and those files are not tracked.
 
+## License
+
+Unless otherwise noted, original code and documentation for this project are licensed under the [MIT License](LICENSE). Vendored third-party code, including [RT-Thread](workspace/rt-thread-temp/LICENSE), retains its own licenses and notices. Firmware images that include ST USB Device middleware remain subject to the applicable [ST SLA0044 terms](LICENSE-ST-SLA0044.txt).
+
 ## Workspace and artifacts
 
 - `workspace/`: checked-out RT-Thread and linked worktrees, third-party source trees, GNU Arm toolchain, Python environment, and build logs. The one-shot application source used for compilation is `workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/applications/die_temperature.c`.
