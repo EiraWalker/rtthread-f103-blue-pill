@@ -5,7 +5,7 @@
 /* Program Entry, set to mark it as "used" and avoid gc */
 MEMORY
 {
-    ROM (rx) : ORIGIN = 0x08000000, LENGTH = 128k /* Tested on this Blue Pill; STM32F103C8 nominal is 64 KiB. */
+    ROM (rx) : ORIGIN = 0x08000000, LENGTH = 64k /* STM32F103C8 nominal flash */
     RAM (rw) : ORIGIN = 0x20000000, LENGTH =  20k /* 20K sram */
 }
 ENTRY(Reset_Handler)
@@ -66,15 +66,12 @@ SECTIONS
     .ARM.exidx :
     {
         *(.ARM.exidx* .gnu.linkonce.armexidx.*)
-
-        /* This is used by the startup in order to initialize the .data secion */
-        _sidata = .;
     } > ROM
     __exidx_end = .;
 
     /* .data section which is used for initialized data */
 
-    .data : AT (_sidata)
+    .data :
     {
         . = ALIGN(4);
         /* This is used by the startup in order to initialize the .data secion */
@@ -92,7 +89,8 @@ SECTIONS
         . = ALIGN(4);
         /* This is used by the startup in order to initialize the .data secion */
         _edata = . ;
-    } >RAM
+    } > RAM AT > ROM
+    _sidata = LOADADDR(.data);
 
     .stack :
     {

@@ -1,6 +1,6 @@
 # Build and test a fresh checkout (Windows)
 
-The active firmware source is in `workspace/rt-thread-temp/`. It includes the RT-Thread Nano kernel, FinSH/MSH, STM32F103 BSP, board code, and the pinned CMSIS Core, CMSIS Device and STM32F1 HAL packages. Do not build the editor's generated source mirror instead. Refer to [WIRING.md](WIRING.md) for board and sensor wiring.
+The active firmware source is in `workspace/rt-thread-temp/`. The Blue Pill BSP uses the standard RT-Thread kernel with FinSH/MSH, Device Ops, Serial V1, the I²C framework with software I²C, and their required dependencies. STM32Cube USB CDC remains a standalone console transport, not an RT-Thread device. The BSP uses the pinned CMSIS Core, CMSIS Device and STM32F1 HAL packages. Do not build the editor's generated source mirror instead. Refer to [WIRING.md](WIRING.md) for unchanged board and sensor wiring.
 
 ## Renode without a firmware toolchain
 
@@ -29,18 +29,20 @@ $env:RTT_EXEC_PATH = Join-Path $workspace 'toolchain\bin'
 $env:SOURCE_DATE_EPOCH = '1789034083'
 Push-Location "$env:RTT_ROOT\bsp\stm32\stm32f103-blue-pill"
 try {
+    & "$workspace\.venv\Scripts\python.exe" -m SCons --pyconfig-silent
+    if ($LASTEXITCODE -ne 0) { throw 'Firmware configuration failed' }
     & "$workspace\.venv\Scripts\python.exe" -m SCons -j 8
     if ($LASTEXITCODE -ne 0) { throw 'Firmware build failed' }
 } finally { Pop-Location }
 ```
 
-The build creates `rt-thread.elf` and `rtthread.bin` in the BSP. To test your rebuilt image without replacing the frozen candidate, pass that ELF with `--elf` to `tests/renode-air/run.py`. The console diagnostics embed a source path, so a different checkout location can change even the BIN. A successful build or Renode PASS is not a flash authorization.
+The first SCons command generates `rtconfig.h` from the checked-in BSP `.config` and Kconfig files; do not edit the generated header directly. The build creates `rt-thread.elf` and `rtthread.bin` in the BSP. To test your rebuilt image without replacing the frozen candidate, pass that ELF with `--elf` to `tests/renode-air/run.py`. The console diagnostics embed a source path, so a different checkout location can change even the BIN. A successful build or Renode PASS is not a flash authorization.
 
 ## Provenance and historical resources
 
 | Component | Pin / source |
 |---|---|
-| RT-Thread Nano base | `RT-Thread/rt-thread` `99428a1e7f7447955aa860f7c969273a12095b8f` |
+| RT-Thread v5.3.0 base | `RT-Thread/rt-thread` `99428a1e7f7447955aa860f7c969273a12095b8f` |
 | CMSIS Core | `ARM-software/CMSIS_5` `39d8e01f0be84b83a8f11d33756e82ce1ef07a84` |
 | STM32F1 CMSIS Device | `STMicroelectronics/cmsis-device-f1` `d275cfee1ef7848e3afd3550044a8cf4405f4199` |
 | STM32F1 HAL | `STMicroelectronics/stm32f1xx-hal-driver` `33d7e00b88c4e22ca1ac726776fe1242ade5c8b3` |

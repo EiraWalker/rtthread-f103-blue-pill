@@ -27,6 +27,9 @@ DASHBOARDS = {
     'air-partial': ((UNAVAILABLE, UNAVAILABLE, DEFAULT[2]), 'aht20: CRC mismatch'),
     'air-co2-timeout': ((*DEFAULT[:2], UNAVAILABLE), 'sc8: response timeout'),
     'air-co2-outside': ((*DEFAULT[:2], ('6000', 'Severe')), 'sc8: outside 400-5000 ppm spec'),
+    'air-co2-resync': (DEFAULT, None),
+    'air-co2-truncated': ((*DEFAULT[:2], UNAVAILABLE), 'sc8: response timeout'),
+    'air-co2-bad-crc': ((*DEFAULT[:2], UNAVAILABLE), 'sc8: bad reply CRC'),
     'air-cold': ((('-12.50', 'Cold'), ('75.00', 'Humid'), DEFAULT[2]), None),
 }
 TABLES = (
@@ -43,15 +46,21 @@ INVALID = {
     'air-old-help': 'air --help', 'air-old-watch': 'air --watch',
 }
 COMMANDS = {
+    'device-registration': 'list device',
     'air-default': 'air', **dict.fromkeys(SENSOR_TABLES, 'air sensor'), 'air-classify': 'air classify',
     'air-help': 'air help', 'msh-help': 'help', 'retired-aht20': 'aht20',
     'retired-aht20-hw': 'aht20_hw', 'retired-sc8': 'sc8',
     'air-partial': 'air', 'air-co2-timeout': 'air', 'air-co2-outside': 'air', 'air-cold': 'air',
+    'air-co2-resync': 'air', 'air-co2-truncated': 'air', 'air-co2-bad-crc': 'air',
     **INVALID, 'watch-first': 'air watch',
 }
 PROFILES = {'air-sensor-partial': 'bad-crc', 'air-sensor-cold': 'cold',
             'air-classify': 'ready', 'air-partial': 'bad-crc', 'air-co2-timeout': 'co2-silent', 'air-co2-outside': 'co2-outside',
-            'air-cold': 'cold', 'watch-first': 'ready'}
+            'air-cold': 'cold', 'watch-first': 'ready', 'air-co2-resync': 'co2-resync',
+            'air-co2-truncated': 'co2-truncated', 'air-co2-bad-crc': 'co2-bad-crc'}
+SETTLE_LONG = {'air-co2-timeout', 'air-co2-truncated', 'air-co2-bad-crc'}
+DEVICES = {'sc8': 'Sensor Device', 'aht20': 'Sensor Device', 'swi2c1': 'I2C Bus',
+           'uart1': 'Character Device', 'uart2': 'Character Device', 'pin': 'Pin Device'}
 
 
 def advance(seconds):
@@ -76,7 +85,7 @@ def release_script(sc8, elf, out, fixtures):
         if label in PROFILES:
             lines += fixtures(PROFILES[label])
         if label in COMMANDS:
-            settle = '1.250' if label == 'air-co2-timeout' else '0.250'
+            settle = '1.250' if label in SETTLE_LONG else '0.250'
             steps = [*sc8.base.rx_line(COMMANDS[label]), advance(settle)]
         else:
             steps = WATCH_STEPS[label]
@@ -204,7 +213,42 @@ def verify_invalid(fail, body, label):
         verify_help(fail, usage, label)
 
 
-def monitor_reports(sc8, out, labels, padding):
+def verify_devices(fail, body):
+    lines = body.splitlines()
+    fail(len(lines) == len(DEVICES) + 2 and body.endswith('\n')
+         and re.fullmatch(r'device +type +ref count *', lines[0])
+         and re.fullmatch(r'-+ -{20} -{10} *', lines[1]),
+         f'device-registration: missing or unexpected RT-Thread device table: {body!r}')
+    rows = {}
+    for line in lines[2:]:
+        row = re.fullmatch(r'(\w+) +([\w ]+?) +(\d+) *', line)
+        fail(row is not None and row[1] not in rows, f'device-registration: invalid or duplicate row: {line!r}')
+        rows[row[1]] = {'class': row[2], 'ref_count': int(row[3])}
+    fail({name: row['class'] for name, row in rows.items()} == DEVICES,
+         f'device-registration: expected exactly {DEVICES!r}, got {rows!r}')
+    return rows
+
+
+def verify_aht_bus(fail, label, observation, events):
+    crl, odr, trace = observation
+    # Both pins stay configured as GPIO open-drain outputs, never push-pull or
+    # an alternate function. The two output latches must both release the bus.
+    fail(all((int(crl, 16) >> (4 * pin) & 15) in (5, 6, 7) for pin in (6, 7))
+         and (int(odr, 16) & 0xc0) == 0xc0 and trace == ';'.join(events),
+         f'{label}: expected released PB6/PB7 open-drain and AHT20 bus {events!r}, got {observation!r}')
+    return dict(crl=crl, odr=odr, events=events)
+
+
+def verify_standard_boot(sc8, out, usart2, gpio):
+    uart = (out / 'boot.uart').read_bytes()
+    sc8.fail(b'Thread Operating System' in uart and b'Thread Nano Operating System' not in uart
+             and uart.endswith(sc8.base.PROMPT) and uart.count(sc8.base.PROMPT) == 1,
+             f'Bad standard RT-Thread boot/prompt: {uart!r}')
+    return dict(name='boot', uart='boot.uart', sc8=sc8.verify_bus('boot', usart2['boot'], '', '', ()),
+                aht20_bus=verify_aht_bus(sc8.fail, 'boot', gpio['boot'], ()))
+
+
+def check_monitor(sc8, out, padding):
     monitor = (out / 'monitor.log').read_text(encoding='utf-8', errors='replace')
     sc8.fail('0x00534338' in monitor, 'SC8 peer MMIO preflight missing')
     loading, marker, running = monitor.partition('0x00534338')
@@ -214,8 +258,25 @@ def monitor_reports(sc8, out, labels, padding):
     for area in padding:
         warning = rf'^\[[^\n]+?\] \[WARNING\] sysbus: Tried to access bytes at non-existing peripheral in range {re.escape(area)}\.$\n?'
         loading = re.sub(warning, '', loading, count=1, flags=re.M | re.I)
-    error = sc8.FAULTS.search(loading + marker + running)
+    # Stock STM32_UART reports ignored bits when the official HAL clears TC
+    # by writing ~TC to SR. Match only this hard-coded write on USART1/2;
+    # preserve other warnings and still verify real RX IRQs and line settings.
+    timestamp = r'\[\d{2}:\d{2}:\d{2}\.\d{4}\]'
+    tc_clear = (timestamp + r' \[WARNING\] usart[12]: Unhandled write to offset 0x0\. '
+                r'Unhandled bits: \[0-2, 8-31\] when writing value 0xFFFFFFBF\. '
+                r'Tags: PE \(0x1\), FE \(0x1\), NF \(0x1\), LBD \(0x1\), CTS \(0x1\), '
+                r'RESERVED \(0x3FFFFF\)\.(?: \(\d+\))?\n')
+    # Renode can print asynchronous logger text inside a Monitor report.
+    # Remove only known complete messages and retain the bytes on both sides.
+    machine_transition = timestamp + r' \[INFO\] blue-pill-sc8: Machine (?:paused|resumed)\.\n'
+    filtered = loading + marker + re.sub(tc_clear + '|' + machine_transition, '', running)
+    error = re.search(sc8.FAULTS.pattern + r'|\bnon[ -]existing peripheral\b', filtered, re.I)
     sc8.fail(error is None, f'Renode monitor/platform/UART error ({error and error[0]}); see monitor.log')
+    return filtered
+
+
+def monitor_reports(sc8, out, labels, padding):
+    monitor = check_monitor(sc8, out, padding)
     sc8_rows, aht_rows = sc8.SC8_REPORT.findall(monitor), sc8.AHT_REPORT.findall(monitor)
     for rows, sensor in ((sc8_rows, 'SC8'), (aht_rows, 'AHT20')):
         sc8.fail([r[0] for r in rows] == labels, f'{sensor}: missing or misordered peripheral reports')
@@ -226,10 +287,18 @@ def verify(sc8, out, padding):
     fail, base = sc8.fail, sc8.base
     labels = ['boot', *CASES]
     usart2, gpio = monitor_reports(sc8, out, labels, padding)
-    results = [sc8.verify_boot(out, usart2, gpio)]
+    # Check actual registered objects first: the previous Nano ELF can boot and
+    # render the dashboards but cannot satisfy the device framework contract.
+    label = 'device-registration'
+    body = command_body(fail, (out / (label + '.uart')).read_bytes(), label, base.PROMPT,
+                        command=COMMANDS[label])
+    devices = verify_devices(fail, body)
+    results = [verify_standard_boot(sc8, out, usart2, gpio)]
     sampled = {*DASHBOARDS, *SENSOR_TABLES, 'watch-first', 'watch-second'}
-    modes = {'air-co2-timeout': 3, 'air-co2-outside': 1}
-    responses = {0: sc8.SAMPLE, 1: sc8.OUTSIDE, 3: ''}
+    modes = {'air-co2-timeout': 3, 'air-co2-outside': 1, 'air-co2-bad-crc': 2,
+             'air-co2-resync': 4, 'air-co2-truncated': 7}
+    responses = {0: sc8.SAMPLE, 1: sc8.OUTSIDE, 2: sc8.CORRUPT, 3: '',
+                 4: sc8.ACTIVE + '-' + sc8.SAMPLE, 7: sc8.TRUNCATED}
     frames = {'air-partial': base.BAD_CRC, 'air-cold': base.COLD,
               'air-sensor-partial': base.BAD_CRC, 'air-sensor-cold': base.COLD}
     for label in CASES:
@@ -237,7 +306,9 @@ def verify(sc8, out, padding):
         returns = (label in COMMANDS and label != 'watch-first') or label == 'watch-stop'
         body = command_body(fail, raw, label, base.PROMPT, command=COMMANDS.get(label), returns_to_prompt=returns)
         result = {'name': label, 'uart': f'{label}.uart'}
-        if label in DASHBOARDS:
+        if label == 'device-registration':
+            result['devices'] = devices
+        elif label in DASHBOARDS:
             verify_dashboard(fail, body, label, *DASHBOARDS[label])
         elif label in SENSOR_TABLES:
             verify_sensor_table(fail, body, label, *SENSOR_TABLES[label])
@@ -265,10 +336,10 @@ def verify(sc8, out, padding):
         mode = modes.get(label, 0) if label in sampled else None
         result['sc8'] = sc8.verify_bus(label, usart2[label], sc8.REQUEST if mode is not None else '',
                                       responses.get(mode, ''), (mode,) if mode is not None else ())
+        fail(all(int(s['usart2_cr1'], 16) & 0x20 for s in result['sc8']['serial']),
+             f'{label}: official serial RXNE interrupt not enabled during the SC8 request')
         frame = frames.get(label, base.WARM)
         bus = (base.STATUS, base.TRIGGER, base.BUSY, frame) if mode is not None else ()
-        fail(gpio[label] == ('44444444', '0000', ';'.join(bus)),
-             f'{label}: unexpected AHT20 GPIOB state or bus events: {gpio[label]!r}')
-        result['aht20_bus'] = bus
+        result['aht20_bus'] = verify_aht_bus(fail, label, gpio[label], bus)
         results.append(result)
     return results

@@ -5,35 +5,35 @@ Run from the project root on Windows. These runs load the unchanged ARM ELF in t
 ## Automated release check
 
 ```sh
-python tests/renode-air/run.py
+python tests/renode-air/run.py --elf PATH --expect-sha256 HASH
 ```
 
-The default image is `air/rtthread-blue-pill-air.elf`. Use `--elf PATH` to select a different image, `--expect-sha256 HASH` to pin it, or `--out NEW_DIRECTORY` to place the logs. The default creates a fresh directory under `tests/renode-air/out/`. Existing directories are never overwritten. The runner prints the evidence path and exits nonzero on failure.
+Use the exact verified Standard candidate path and digest until promotion. Without `--elf` the runner uses `air/rtthread-blue-pill-air.elf`, which may still hold the prior Nano image. `--out NEW_DIRECTORY` places the logs; otherwise the runner creates a fresh directory under `tests/renode-air/out/`. Existing directories are never overwritten. The runner prints the evidence path and exits nonzero on failure.
 
-The 26 checkpoints cover boot, the rated dashboard, the `air sensor` table (normal, negative temperature and partial read), all 19 classification bands and the separate `Unavailable` legend, both help views, retirement of `aht20`, `aht20_hw` and `sc8`, all four retired `air --…` spellings, an unknown subcommand, and an extra argument. The dashboard is checked for 56-column rules and aligned rows, byte-exact xterm foreground colors and resets, a negative temperature, and independent AHT20 CRC and SC8 timeout failures. A CRC-valid 6000 ppm is shown and rated `Severe` with a separate out-of-spec note. `air watch` shows a dashboard at `00:00:00` and `00:00:05`, must not sample early, and must return to `msh >` after raw `0x03` and stay silent afterward. The AHT20 GPIO trace and SC8 USART2 requests/replies also enforce which commands sample and which leave both sensors idle. `aht20_hw` must be absent from `help` and return `command not found` without sensor traffic.
+The 30 checkpoints retain boot, rated dashboards, `air sensor`, all 19 classification bands and the `Unavailable` legend, both help views, retirement of the three direct sensor commands and four `air --…` spellings, invalid arguments, and watch timing/cancellation. Added cases check the live `list device` table (two Sensor Devices, `swi2c1`, `uart1`, `uart2`, and `pin`; no CDC device) and SC8 resynchronization, truncated replies, and bad CRC. Each measurement asserts the actual USART2 bytes and PA2/PA3 9600 8N1 configuration, and the PB6/PB7 open-drain transactions, including receive ACKs and last-byte NACK. Non-measurement commands must leave both sensors idle.
 
-To reproduce RED against the committed pre-dashboard `air` ELF without overwriting the current ELF, export a copy. The first command assumes `tests/renode-air/out/pre-dashboard.elf` does not exist yet:
+To reproduce RED against the prior Nano dashboard ELF, export a copy. The first command assumes `tests/renode-air/out/previous-nano.elf` does not exist yet:
 
 ```sh
-python -c "import subprocess; from pathlib import Path; out=Path('tests/renode-air/out'); out.mkdir(exist_ok=True); (out/'pre-dashboard.elf').open('xb').write(subprocess.check_output(['git', 'show', '6cd850bf3251ab95afa314c516d84c7c871411b8:air/rtthread-blue-pill-air.elf']))"
-python tests/renode-air/run.py --elf tests/renode-air/out/pre-dashboard.elf --expect-sha256 65a45fddb93469bf94944c77a0819d1e580706cd4020ba8ea34b6dc8de881633
+python -c "import subprocess; from pathlib import Path; out=Path('tests/renode-air/out'); out.mkdir(exist_ok=True); (out/'previous-nano.elf').open('xb').write(subprocess.check_output(['git', 'show', 'dc1b25035238a13b666fb0091b33684f2cb5a56e:air/rtthread-blue-pill-air.elf']))"
+python tests/renode-air/run.py --elf tests/renode-air/out/previous-nano.elf --expect-sha256 8f75d4b1470855e832e7349ff01bd8dd885c99037ea2b2f00336b676562847fe
 ```
 
-Expected: exit `1`, with the old three uncolored measurement lines instead of the dashboard in `air-default.uart`. `summary.json` records the verdict, hashes and (on success) the checkpoints. Raw logs and UART captures remain on disk on failure. Renode 1.17.1 can attempt to zero-fill a RAM segment at its Flash load address. The gate verifies the ELF's file-backed bytes fit in 64 KiB of Flash and the runtime segment fits in SRAM, then permits only the exact ELF-derived zero-fill warning before boot. It does not map extra Flash or ignore runtime out-of-range access.
+Expected: exit `1`. `device-registration.uart` shows Nano's `list` usage instead of the initialized device table. `summary.json` records the verdict, hashes and (on success) every checkpoint. Raw logs and UART captures remain on disk on failure. The platform keeps physical Flash at 64 KiB. The only exceptions to unmapped-access and unhandled-register checks are ELF-derived pre-boot RAM zero-fill padding and the exact stock UART model diagnostic for HAL clearing TC. Other warnings (e.g. model priority rounding) remain visible in the raw log.
 
 ### Watch-to-FinSH handoff
 
 ```sh
-python tests/renode-air/check_handoff.py initial --out air/handoff-initial-recheck
-python tests/renode-air/check_handoff.py final --out air/handoff-final-recheck
+python tests/renode-air/check_handoff.py initial --out tests/renode-air/out/handoff-initial-recheck
+python tests/renode-air/check_handoff.py final --elf PATH --expect-sha256 HASH --out tests/renode-air/out/handoff-final-recheck
 ```
 
-Use fresh output directories. The historical `initial` image uses `air --watch` and `air --help`; exit `1` means the expected stuck watch was reproduced. The `final` run pins the current ELF to `air/image-verification.json` and uses `air watch` and `air help`; exit `0` means it recovered. The harness injects the guest RAM handoff flag through Renode and checks USART1; it does not emulate USB CDC.
+Use fresh output directories. The historical `initial` image uses `air --watch` and `air --help`; exit `1` means the expected stuck watch was reproduced. Without the explicit `--elf` and `--expect-sha256` pair, `final` requires a promoted Standard ELF pinned by `air/image-verification.json`. Exit `0` means the watch relinquished input, stopped sampling, and FinSH accepted `air help`. The harness injects the guest RAM handoff flag and checks USART1; it does not emulate USB CDC.
 
 ## Interactive Windows session
 
 ```sh
-python tests/renode-air/run.py --interactive
+python tests/renode-air/run.py --interactive --elf PATH --expect-sha256 HASH
 ```
 
 At the **Renode Monitor** prompt, connect directly to the virtual USART1:
@@ -41,6 +41,8 @@ At the **Renode Monitor** prompt, connect directly to the virtual USART1:
 ```text
 uart_connect sysbus.usart1
 ```
+
+Interactive mode hides Renode warnings and keeps ERROR logs visible; it does not filter MSH output. To restore warnings for debugging, exit the UART connection with two Esc presses and enter `logLevel 2` at the Monitor. Automated acceptance retains its original log level and raw warnings.
 
 Press Enter if you connected after the initial `msh >` prompt. Run `air`, `air sensor`, `air classify`, `air help` or `air watch` directly through MSH. The firmware handles echo and command editing; the built-in UART connection is the only display path in the Monitor terminal. To stop watch, send the Ctrl+C byte (`0x03`) to the guest. If the terminal intercepts Ctrl+C, press Escape twice to leave the UART connection, run `sysbus.usart1 WriteChar 0x03` in the Monitor, and reconnect. Press Escape twice to return to the Monitor and enter `quit` to exit and flush `interactive.uart`. Add `--live-uart` only if you also want a separate USART1 analyzer window.
 
@@ -55,5 +57,8 @@ Start a fresh session with `--interactive --fixture NAME` (or stop watch and qui
 | `cold` | -12.50 C, 75.00 %RH | 522 ppm |
 | `co2-silent` | 22.64 C, 24.51 %RH | No reply / timeout |
 | `co2-outside` | 22.64 C, 24.51 %RH | 6000 ppm, outside module spec |
+| `co2-resync` | 22.64 C, 24.51 %RH | Active frame followed by a valid 522 ppm query reply |
+| `co2-truncated` | 22.64 C, 24.51 %RH | Incomplete query reply / timeout |
+| `co2-bad-crc` | 22.64 C, 24.51 %RH | Complete reply with bad CRC |
 
-This verifies MSH and the emulated GPIO/UART paths, not physical sensor accuracy, electrical timing or USB CDC. The existing tests in `tests/renode-sc8/` and `tests/renode/` remain unchanged.
+This verifies MSH and the emulated GPIO/UART paths, not physical sensor accuracy, electrical timing or USB CDC. The older test entry points retain their historical commands and share the same GPIO and SC8 models.

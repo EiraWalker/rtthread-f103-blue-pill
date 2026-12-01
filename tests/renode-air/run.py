@@ -33,20 +33,51 @@ def flash_padding(elf):
     flash_start, flash_end = 0x08000000, 0x08010000
     ram_start, ram_end = 0x20000000, 0x20005000
     padding = []
+    ram_tail = None
+    backed_flash = False
+    file_ranges = []
     for slot in range(phnum):
         kind, offset, virtual, physical, file_size, mem_size, _flags, _align = struct.unpack_from(
             '<8I', data, phoff + phentsize * slot)
-        if kind != 1 or not mem_size:
+        if kind != 1:
             continue
-        sc8.fail(file_size <= mem_size and (not file_size or offset + file_size <= len(data))
-                 and flash_start <= physical <= flash_end - file_size,
-                 f'PT_LOAD {slot} has invalid file bytes or exceeds the 64 KiB Flash window')
+        sc8.fail(file_size <= mem_size, f'PT_LOAD {slot} file bytes exceed memsz')
+        if not mem_size:
+            continue
         ram = ram_start <= virtual and virtual + mem_size <= ram_end
         rom = flash_start <= virtual and virtual + mem_size <= flash_end
         sc8.fail(ram or rom, f'PT_LOAD {slot} has an out-of-range runtime VMA')
+        if file_size:
+            sc8.fail(offset + file_size <= len(data)
+                     and flash_start <= physical <= flash_end - file_size,
+                     f'PT_LOAD {slot} has invalid file bytes or exceeds the 64 KiB Flash window')
+            end = physical + file_size
+            sc8.fail(all(end <= low or physical >= high for low, high in file_ranges),
+                     f'PT_LOAD {slot} overlaps file-backed Flash from another segment')
+            file_ranges.append((physical, end))
+            backed_flash |= rom and virtual == physical == flash_start
+        else:
+            # GNU ld anchors BSS after the file image or after its NOLOAD
+            # stack, with an optional 8-byte alignment for .bss. No other LMA
+            # is allowed, and the runtime VMA must stay contiguous in SRAM.
+            sc8.fail(ram and ram_tail is not None and virtual == ram_tail[0]
+                     and physical in ram_tail[1],
+                     f'PT_LOAD {slot} is not a contiguous SRAM zero-fill tail')
+        if ram:
+            load_end = physical + mem_size
+            ram_tail = (virtual + mem_size, {physical + file_size, load_end, (load_end + 7) & ~7})
         if physical + mem_size > flash_end:
             sc8.fail(ram, 'Only a RAM segment can have an ELF zero-fill tail outside modeled Flash')
-            padding.append(f'<0x{flash_end:08X}, 0x{physical + mem_size - 1:08X}>')
+            end = physical + mem_size - 1
+            # On this tool's mixed .data/.stack PT_LOAD path the loader's
+            # logged padding range omits the final word. A BSS-only segment
+            # reports the full range. Neither may excuse file-backed bytes.
+            if file_size:
+                end -= 4
+            start = max(flash_end, physical)
+            if start <= end:
+                padding.append(f'<0x{start:08X}, 0x{end:08X}>')
+    sc8.fail(backed_flash, 'Missing file-backed Flash PT_LOAD at 0x08000000')
     return padding
 
 
@@ -70,7 +101,7 @@ def run(elf, out, renode, interactive, fixture, expected_sha, live_uart=False):
     args = [str(renode), '--console', '--plain', '--config', str(out / 'renode.config')]
     include = f'include {base.monitor_path(resc)}'
     if interactive:
-        lines = (sc8.machine(elf, 'release') + fixture_commands(fixture)
+        lines = (sc8.machine(elf, 'release', log_level=3) + fixture_commands(fixture)
                  + [base.capture_uart(out / 'interactive.uart')])
         if live_uart:
             lines.append('showAnalyzer sysbus.usart1')
@@ -95,7 +126,7 @@ def run(elf, out, renode, interactive, fixture, expected_sha, live_uart=False):
     try:
         with (out / 'monitor.log').open('wb') as monitor:
             subprocess.run(args, cwd=out, stdin=subprocess.DEVNULL, stdout=monitor, stderr=subprocess.STDOUT,
-                           timeout=120, check=True)
+                           timeout=300, check=True)
         sc8.fail(base.digest(elf) == elf_hash and all(base.digest(path) == sha for path, sha in input_hashes.items()),
                  'ELF or simulator inputs changed while running')
         results = verify(sc8, out, padding)
@@ -111,7 +142,8 @@ def run(elf, out, renode, interactive, fixture, expected_sha, live_uart=False):
 
 
 FIXTURES = {'ready': ('ready', 0), 'bad-crc': ('bad-crc', 0), 'cold': ('cold', 0),
-            'co2-silent': ('ready', 3), 'co2-outside': ('ready', 1)}
+            'co2-silent': ('ready', 3), 'co2-outside': ('ready', 1),
+            'co2-bad-crc': ('ready', 2), 'co2-resync': ('ready', 4), 'co2-truncated': ('ready', 7)}
 
 
 def fixture_commands(name):

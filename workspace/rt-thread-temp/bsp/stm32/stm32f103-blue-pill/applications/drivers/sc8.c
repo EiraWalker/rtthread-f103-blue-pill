@@ -1,27 +1,15 @@
 #include <rtthread.h>
+#include <rtdevice.h>
 #include "sc8.h"
-#include <stm32f1xx_hal.h>
 
-#define SC8_BAUD 9600U
 #define SC8_REPLY_SIZE 14U
+#define SC8_RX_DRAIN_TIMEOUT_MS 30
 #define SC8_TX_TIMEOUT_MS 30
 #define SC8_REPLY_TIMEOUT_MS 1000
-#define SC8_GPIO_MASK (0xffU << 8)
-#define SC8_GPIO_FREE (0x44U << 8) /* PA2 and PA3 floating inputs before use. */
-#define SC8_GPIO_UART (0x4aU << 8) /* PA2 2 MHz AF push-pull; PA3 floating RX. */
 
+static struct rt_device sc8_device;
+static struct rt_mutex sc8_lock;
 static const uint8_t sc8_request[] = {0x64, 0x69, 0x03, 0x5e, 0x4e};
-
-enum sc8_result
-{
-    SC8_OK,
-    SC8_PORT_BUSY,
-    SC8_PINS_BUSY,
-    SC8_BAD_CLOCK,
-    SC8_TX_TIMEOUT,
-    SC8_RX_TIMEOUT,
-    SC8_BAD_CRC,
-};
 
 static uint16_t sc8_crc16(const uint8_t *data, unsigned int size)
 {
@@ -36,135 +24,161 @@ static uint16_t sc8_crc16(const uint8_t *data, unsigned int size)
     return crc;
 }
 
-static int tx_ready(uint32_t flag, rt_tick_t started, rt_tick_t timeout)
+static rt_err_t discard_old_rx(rt_device_t uart)
 {
+    uint8_t bytes[SC8_REPLY_SIZE];
+    const rt_tick_t started = rt_tick_get();
+    const rt_tick_t timeout = rt_tick_from_millisecond(SC8_RX_DRAIN_TIMEOUT_MS);
+    rt_ssize_t count;
+
+    /* Never interpret bytes already queued before the new query. */
     do
     {
-        if (USART2->SR & flag)
-            return 1;
+        count = rt_device_read(uart, 0, bytes, sizeof(bytes));
+        if (count <= 0)
+            return count == 0 ? RT_EOK : -SC8_ERR_RECEIVE;
     } while ((rt_tick_t)(rt_tick_get() - started) < timeout);
-    return 0;
+    return -SC8_ERR_RX_BUSY;
 }
 
-static int transmit_query(void)
+static rt_err_t transmit_query(rt_device_t uart)
 {
     const rt_tick_t started = rt_tick_get();
     const rt_tick_t timeout = rt_tick_from_millisecond(SC8_TX_TIMEOUT_MS);
     unsigned int i;
 
+    /* Serial V1 uses the BSP's bounded polling TX. Check our budget between
+     * bytes so that at most one low-level completion wait can overrun it. */
     for (i = 0; i < sizeof(sc8_request); ++i)
     {
-        if (!tx_ready(USART_SR_TXE, started, timeout))
-            return 0;
-        USART2->DR = sc8_request[i];
+        if ((rt_tick_t)(rt_tick_get() - started) >= timeout ||
+            rt_device_write(uart, 0, &sc8_request[i], 1) != 1)
+            return -SC8_ERR_TX_TIMEOUT;
     }
-    return tx_ready(USART_SR_TC, started, timeout);
+    return (rt_tick_t)(rt_tick_get() - started) < timeout ? RT_EOK : -SC8_ERR_TX_TIMEOUT;
 }
 
-static enum sc8_result receive_query_reply(unsigned int *ppm)
+static rt_err_t receive_query_reply(rt_device_t uart, struct sc8_reading *reading)
 {
-    uint8_t frame[SC8_REPLY_SIZE];
+    uint8_t frame[SC8_REPLY_SIZE], bytes[SC8_REPLY_SIZE];
     unsigned int used = 0;
-    int bad_crc = 0;
+    rt_bool_t bad_crc = RT_FALSE;
     const rt_tick_t started = rt_tick_get();
     const rt_tick_t timeout = rt_tick_from_millisecond(SC8_REPLY_TIMEOUT_MS);
 
-    /* Do not sleep between bytes: F103 has one RX data register, not a FIFO.
-     * Interrupts and higher-priority RT-Thread work remain enabled. */
     while ((rt_tick_t)(rt_tick_get() - started) < timeout)
     {
-        const uint32_t status = USART2->SR;
-        uint8_t value;
-        uint16_t expected;
-        if (!(status & (USART_SR_RXNE | USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE)))
-            continue;
-        value = (uint8_t)USART2->DR;
-        if (status & (USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE))
+        const rt_ssize_t count = rt_device_read(uart, 0, bytes, sizeof(bytes));
+        rt_ssize_t i;
+        if (count < 0)
+            return -SC8_ERR_RECEIVE;
+        if (count == 0)
         {
-            used = 0;
+            rt_thread_delay(1); /* Interrupt RX preserves bytes while we wait. */
             continue;
         }
-        /* A sliding window resynchronizes after partial replies or 42 4D streaming frames. */
-        if (used == sizeof(frame))
+        for (i = 0; i < count; ++i)
         {
-            rt_memmove(frame, frame + 1, sizeof(frame) - 1U);
-            --used;
+            uint16_t expected;
+
+            /* Discard partial/unsolicited frames without losing the next query reply. */
+            if (used == sizeof(frame))
+            {
+                rt_memmove(frame, frame + 1, sizeof(frame) - 1U);
+                --used;
+            }
+            frame[used++] = bytes[i];
+            if (used != sizeof(frame) || frame[0] != sc8_request[0] ||
+                frame[1] != sc8_request[1] || frame[2] != sc8_request[2])
+                continue;
+            expected = (uint16_t)((uint16_t)frame[12] | ((uint16_t)frame[13] << 8));
+            if (sc8_crc16(frame, 12) != expected)
+            {
+                bad_crc = RT_TRUE;
+                continue;
+            }
+            if ((rt_tick_t)(rt_tick_get() - started) >= timeout)
+                break;
+            reading->ppm = (unsigned int)frame[4] | ((unsigned int)frame[5] << 8);
+            return RT_EOK;
         }
-        frame[used++] = value;
-        if (used != sizeof(frame) || frame[0] != sc8_request[0] ||
-            frame[1] != sc8_request[1] || frame[2] != sc8_request[2])
-            continue;
-        expected = (uint16_t)((uint16_t)frame[12] | ((uint16_t)frame[13] << 8));
-        if (sc8_crc16(frame, 12) != expected)
-        {
-            bad_crc = 1;
-            continue;
-        }
-        *ppm = (unsigned int)frame[4] | ((unsigned int)frame[5] << 8);
-        return SC8_OK;
     }
-    return bad_crc ? SC8_BAD_CRC : SC8_RX_TIMEOUT;
+    return bad_crc ? -SC8_ERR_CRC : -RT_ETIMEOUT;
 }
 
-static enum sc8_result query_co2(unsigned int *ppm)
+static rt_err_t sc8_query(struct sc8_reading *reading)
 {
-    uint32_t crl, brr, old_brr, old_cr1, old_cr2, old_cr3;
-    enum sc8_result result;
+    struct serial_configure config = RT_SERIAL_CONFIG_DEFAULT;
+    rt_device_t uart = rt_device_find("uart2");
+    rt_err_t result, closed;
 
-    if (RCC->APB1ENR & RCC_APB1ENR_USART2EN)
-        return SC8_PORT_BUSY;
-    if ((RCC->APB2ENR & (RCC_APB2ENR_IOPAEN | RCC_APB2ENR_AFIOEN)) !=
-        (RCC_APB2ENR_IOPAEN | RCC_APB2ENR_AFIOEN))
-        return SC8_PINS_BUSY;
-    crl = GPIOA->CRL;
-    if ((crl & SC8_GPIO_MASK) != SC8_GPIO_FREE || (AFIO->MAPR & AFIO_MAPR_USART2_REMAP))
-        return SC8_PINS_BUSY;
-    brr = (HAL_RCC_GetPCLK1Freq() + SC8_BAUD / 2U) / SC8_BAUD;
-    if (brr < 16U || brr > 0xffffU)
-        return SC8_BAD_CLOCK;
+    if (uart == RT_NULL || uart->type != RT_Device_Class_Char)
+        return -SC8_ERR_UART_UNAVAILABLE;
+    if (uart->ref_count != 0)
+        return -SC8_ERR_UART_BUSY;
+    config.baud_rate = BAUD_RATE_9600;
+    config.data_bits = DATA_BITS_8;
+    config.parity = PARITY_NONE;
+    config.stop_bits = STOP_BITS_1;
+    /* V1 applies this preset on the first open; configure before RX is enabled. */
+    if (rt_device_control(uart, RT_DEVICE_CTRL_CONFIG, &config) != RT_EOK)
+        return -SC8_ERR_UART_CONFIG;
+    if (rt_device_open(uart, RT_DEVICE_OFLAG_RDWR | RT_DEVICE_FLAG_INT_RX) != RT_EOK)
+        return -SC8_ERR_UART_OPEN;
 
-    __HAL_RCC_USART2_CLK_ENABLE();
-    old_cr1 = USART2->CR1;
-    if (old_cr1 & USART_CR1_UE)
-    {
-        __HAL_RCC_USART2_CLK_DISABLE();
-        return SC8_PORT_BUSY;
-    }
-    old_brr = USART2->BRR;
-    old_cr2 = USART2->CR2;
-    old_cr3 = USART2->CR3;
-    USART2->BRR = brr;
-    USART2->CR2 = 0;
-    USART2->CR3 = 0;
-    (void)USART2->SR;
-    (void)USART2->DR;
-    USART2->CR1 = USART_CR1_UE | USART_CR1_RE | USART_CR1_TE;
-    GPIOA->CRL = (crl & ~SC8_GPIO_MASK) | SC8_GPIO_UART;
+    result = discard_old_rx(uart);
+    if (result == RT_EOK)
+        result = transmit_query(uart);
+    if (result == RT_EOK)
+        result = receive_query_reply(uart, reading);
+    closed = rt_device_close(uart);
+    return result == RT_EOK && closed != RT_EOK ? -SC8_ERR_UART_CLOSE : result;
+}
 
-    result = transmit_query() ? receive_query_reply(ppm) : SC8_TX_TIMEOUT;
+static rt_err_t sc8_open(rt_device_t dev, rt_uint16_t oflag)
+{
+    if (oflag != RT_DEVICE_OFLAG_RDONLY)
+        return -RT_EINVAL;
+    dev->open_flag = RT_DEVICE_OFLAG_RDONLY;
+    return RT_EOK;
+}
 
-    GPIOA->CRL = (GPIOA->CRL & ~SC8_GPIO_MASK) | (crl & SC8_GPIO_MASK);
-    USART2->CR1 = 0;
-    (void)USART2->SR;
-    (void)USART2->DR;
-    USART2->BRR = old_brr;
-    USART2->CR2 = old_cr2;
-    USART2->CR3 = old_cr3;
-    USART2->CR1 = old_cr1;
-    __HAL_RCC_USART2_CLK_DISABLE();
+static rt_ssize_t sc8_read(rt_device_t dev, rt_off_t pos, void *buffer, rt_size_t size)
+{
+    struct sc8_reading reading;
+    rt_err_t result;
+
+    RT_UNUSED(dev);
+    if (pos != 0 || buffer == RT_NULL || size != sizeof(reading))
+        return -RT_EINVAL;
+    result = rt_mutex_take(&sc8_lock, RT_WAITING_FOREVER);
+    if (result != RT_EOK)
+        return result;
+    result = sc8_query(&reading);
+    rt_mutex_release(&sc8_lock);
+    if (result != RT_EOK)
+        return result;
+    rt_memcpy(buffer, &reading, sizeof(reading));
+    return sizeof(reading);
+}
+
+static const struct rt_device_ops sc8_ops =
+{
+    .open = sc8_open,
+    .read = sc8_read,
+};
+
+static int sc8_register(void)
+{
+    rt_err_t result = rt_mutex_init(&sc8_lock, SC8_DEVICE_NAME, RT_IPC_FLAG_PRIO);
+
+    if (result != RT_EOK)
+        return result;
+    sc8_device.type = RT_Device_Class_Sensor;
+    sc8_device.ops = &sc8_ops;
+    result = rt_device_register(&sc8_device, SC8_DEVICE_NAME, RT_DEVICE_FLAG_RDONLY);
+    if (result != RT_EOK)
+        rt_mutex_detach(&sc8_lock);
     return result;
 }
-
-const char *sc8_read_ppm(unsigned int *ppm)
-{
-    switch (query_co2(ppm))
-    {
-    case SC8_OK: return RT_NULL;
-    case SC8_PORT_BUSY: return "USART2 already enabled";
-    case SC8_PINS_BUSY: return "PA2/PA3 not available";
-    case SC8_BAD_CLOCK: return "invalid USART2 clock";
-    case SC8_TX_TIMEOUT: return "transmit timeout";
-    case SC8_BAD_CRC: return "bad reply CRC";
-    default: return "response timeout";
-    }
-}
+INIT_DEVICE_EXPORT(sc8_register);

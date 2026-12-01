@@ -11,6 +11,31 @@
 #include <board.h>
 #include <drv_common.h>
 
+#ifdef BSP_ST_USB_CDC
+#include <drv_gpio.h>
+#include <drv_usart.h>
+
+void bluepill_console_init(void);
+
+void rt_hw_board_init(void)
+{
+    HAL_Init();
+    SystemClock_Config();
+#ifdef RT_USING_HEAP
+    rt_system_heap_init((void *)HEAP_BEGIN, (void *)HEAP_END);
+#endif
+#ifdef RT_USING_PIN
+    rt_hw_pin_init();
+#endif
+    rt_hw_usart_init();
+    /* The hardware output hook selects stand-alone CDC or registered UART1.
+     * Setting a kernel console device here would bypass that hook.
+     */
+    bluepill_console_init();
+    rt_components_board_init();
+}
+#endif
+
 void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};

@@ -16,6 +16,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         public uint StatusReads { get; private set; }
         public uint FrameReads { get; private set; }
         public uint BusFlags => (active ? 1u : 0u) | (fault ? 2u : 0u);
+        public bool MasterMustReleaseSda => active && !awaitStop && (Sending ? bit < 8 : bit == 8);
 
         public string Report() => active ? "UNFINISHED;" + string.Join(";", Trace) : string.Join(";", Trace);
 

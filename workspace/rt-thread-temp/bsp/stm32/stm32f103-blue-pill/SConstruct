@@ -24,7 +24,7 @@ def bsp_pkg_check():
         os.path.join("packages", "stm32f1_hal_driver-latest")
     ]
 
-    if GetDepend('BSP_NANO_ST_USB_CDC'):
+    if GetDepend('BSP_ST_USB_CDC') or GetDepend('BSP_NANO_ST_USB_CDC'):
         usb = os.path.join("packages", "stm32cube_legacy_usb")
         if not os.path.isfile(os.path.join(usb, "Class", "CDC", "Src", "usbd_cdc.c")):
             print("Missing pinned STM32Cube USB Device middleware under " + usb)
@@ -78,5 +78,10 @@ rtconfig.BSP_LIBRARY_TYPE = None
 # include drivers
 objs.extend(SConscript(os.path.join(libraries_path_prefix, 'HAL_Drivers', 'SConscript'),variant_dir='build/libraries/HAL_Drivers', duplicate=0))
 
-# make a building
+# Relink when the selected memory layout changes, even with unchanged objects.
+linker_script = {'gcc': 'link.lds', 'armcc': 'link.sct',
+                 'armclang': 'link.sct', 'iccarm': 'link.icf'}.get(rtconfig.PLATFORM)
+if linker_script:
+    env.Depends(TARGET, os.path.join('board', 'linker_scripts', linker_script))
+
 DoBuilding(TARGET, objs)

@@ -9,6 +9,8 @@ board.c
 CubeMX_Config/Src/stm32f1xx_hal_msp.c
 ''')
 
+if GetDepend('BSP_ST_USB_CDC'):
+    src += ['console.c']
 
 path =  [cwd]
 path += [cwd + '/CubeMX_Config/Inc']

@@ -2,7 +2,7 @@ import os
 from building import *
 
 cwd = GetCurrentDir()
-if GetDepend('BSP_NANO_ST_USB_CDC'):
+if GetDepend('BSP_ST_USB_CDC') or GetDepend('BSP_NANO_ST_USB_CDC'):
     package = os.path.join(cwd, '..', 'packages')
     usb = os.path.join(package, 'stm32cube_legacy_usb')
     hal = os.path.join(package, 'stm32f1_hal_driver-latest', 'Src')
@@ -12,7 +12,7 @@ if GetDepend('BSP_NANO_ST_USB_CDC'):
     src += [os.path.join(usb, 'Class', 'CDC', 'Src', 'usbd_cdc.c')]
     src += [os.path.join(hal, name) for name in
             ('stm32f1xx_hal_pcd.c', 'stm32f1xx_hal_pcd_ex.c', 'stm32f1xx_ll_usb.c')]
-    group = DefineGroup('Blue Pill STM32Cube CDC', src, depend=['BSP_NANO_ST_USB_CDC'],
+    group = DefineGroup('Blue Pill STM32Cube CDC', src, depend=[''],
         CPPPATH=[cwd, os.path.join(usb, 'Core', 'Inc'), os.path.join(usb, 'Class', 'CDC', 'Inc')])
 else:
     group = []

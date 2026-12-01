@@ -46,6 +46,22 @@ flashInterface: Memory.ArrayMemory @ sysbus 0x40022000
 afioRegisters: Memory.ArrayMemory @ sysbus 0x40010000
     size: 0x20
 
+// Same F1 EXTI model and vector routing as Renode's stock STM32F103.
+// The HAL clears these masks when configuring ordinary GPIO output pins.
+exti: IRQControllers.STM32F4_EXTI @ sysbus 0x40010400
+    numberOfOutputLines: 19
+    [0-4] -> nvic@[6-10]
+    [5-9] -> nvicInput23@[0-4]
+    [10-15] -> nvicInput40@[0-5]
+
+nvicInput23: Miscellaneous.CombinedInput @ none
+    numberOfInputs: 5
+    -> nvic@23
+
+nvicInput40: Miscellaneous.CombinedInput @ none
+    numberOfInputs: 6
+    -> nvic@40
+
 usbRegisters: Memory.ArrayMemory @ sysbus 0x40005c00
     size: 0x800
 

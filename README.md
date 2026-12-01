@@ -1,4 +1,4 @@
-# STM32F103C8T6 Blue Pill — RT-Thread Nano + MSH
+# STM32F103C8T6 Blue Pill — RT-Thread + MSH
 
 **Start here:** [接线说明](WIRING.md) · [可复现构建 / 依赖](BUILD.md) · [`air` 命令验收](tests/renode-air/README.md).
 
@@ -42,9 +42,9 @@ python .\blue_pill_flash_capacity.py --probe-serial 'YOUR_ST_LINK_SERIAL' --writ
 
 The write test refuses an unknown lower image or nonblank upper Flash. It backs up the board, probes the last page, verifies two upper-block patterns without changing the lower block, restores the pre-test bytes, and sends reset. Do not unplug the board or use another SWD client during the run. Keep `capacity-test-runs/` private: it can contain raw Flash snapshots. If the script reports that restoration could not be confirmed, retain the backup and logs and investigate before erasing anything else.
 
-## `air` command (installed and boot-verified)
+## `air` command (standard RT-Thread, installed and boot-verified)
 
-The current firmware is frozen at `air/rtthread-blue-pill-air.elf` and `.bin`. Use `air` for both sensors; the standalone `aht20`, `sc8` and `aht20_hw` commands are not exported. See [air/README.md](air/README.md) for the verified SWD deployment, usage, and Renode acceptance.
+The installed firmware is frozen at `air/rtthread-blue-pill-air.elf` and `.bin`. `aht20` and `sc8` are registered devices, not MSH commands; use `air` to read both. See [air/README.md](air/README.md) for the SWD readback and boot checks, the Renode acceptance steps, and the remaining physical tests.
 
 ## Combined sensor commands (previous deployment)
 
@@ -85,7 +85,7 @@ Use fresh `--out` directories. The test ELF is written under `aht20-one-shot/ren
 
 The connected board's extra 64 KiB (`0x08010000`–`0x0801FFFF`, pages 64–127) passed erase, two complementary address-dependent program/readback passes, and byte-for-byte restoration. The lower 64 KiB matched the original in both passes. The original flash contents were restored and the preceding firmware's boot vector and advancing RT-Thread scheduler tick were observed. This applies only to this board, not the STM32F103C8's nominal 64 KiB specification. See `flashinfo-128k/capacity-verification.json`.
 
-The GNU linker script now allows 128 KiB Flash and retains 20 KiB SRAM. The 96 KiB probe links, and the 129 KiB probe fails. The actual firmware still fits in the lower 64 KiB and its BIN is byte-identical to the earlier candidate in `flashinfo/`. See `flashinfo-128k/SHA256SUMS`, `build.log`, `link-limit-128k.log` and `image-verification.log`; the unchanged command's host output tests are in `flashinfo/output-verification.log`.
+The historical `flashinfo-128k` GNU linker configuration allowed 128 KiB Flash and retained 20 KiB SRAM. The 96 KiB probe linked and the 129 KiB probe failed. Its actual firmware fit in the lower 64 KiB and its BIN is byte-identical to the earlier candidate in `flashinfo/`. This historical configuration is separate from the active standard `air` build's portable 64 KiB linker budget. See `flashinfo-128k/SHA256SUMS`, `build.log`, `link-limit-128k.log` and `image-verification.log`; the unchanged command's host output tests are in `flashinfo/output-verification.log`.
 
 ## Rollback: one-shot die temperature / Nano + MSH / STM32Cube USB CDC
 

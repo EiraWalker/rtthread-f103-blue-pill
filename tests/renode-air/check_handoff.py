@@ -5,7 +5,6 @@ Exit 0: final image recovered; 1: initial image reproduced the stuck watch;
 2: bad inputs, simulator failure, or an unexpected observation.
 """
 import argparse
-import importlib.util
 import json
 from pathlib import Path
 import re
@@ -13,20 +12,16 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-SC8_RUNNER = HERE.parent / 'renode-sc8' / 'run.py'
 sys.dont_write_bytecode = True
-from acceptance import COMMANDS, command_body, verify_dashboard, verify_help
-
-spec = importlib.util.spec_from_file_location('sc8_harness', SC8_RUNNER)
-sc8 = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = sc8
-spec.loader.exec_module(sc8)
-base = sc8.base
+from acceptance import (COMMANDS, command_body, monitor_reports, verify_aht_bus,
+                        verify_dashboard, verify_help, verify_standard_boot)
+from run import SC8_RUNNER, base, flash_padding, sc8
 AIR = base.ROOT / 'air'
 INITIAL = (AIR / 'initial-candidate/rtthread-blue-pill-air.elf',
            '96131cacb12f493560e586ea039904ace368e6853f4240bbd49f69ba3c80d998')
 FINAL = AIR / 'rtthread-blue-pill-air.elf'
 RECEIPT = AIR / 'image-verification.json'
+
 IMAGES = ('initial', 'final')
 WATCH_COMMAND = {'initial': 'air --watch', 'final': COMMANDS['watch-first']}
 HELP_COMMAND = {'initial': 'air --help', 'final': COMMANDS['air-help']}
@@ -63,22 +58,6 @@ def handoff_address(nm_output):
     return f'0x{address:08x}'
 
 
-def loader_padding(program_headers):
-    # Renode uses p_paddr and p_memsz, zero-filling past p_filesz. The RAM
-    # segments have Flash LMAs, so their NOBITS tails can cross the Flash end.
-    flash_start, flash_limit = 0x08000000, 0x08010000
-    loads = [line.split() for line in program_headers.splitlines() if line.strip().startswith('LOAD ')]
-    sc8.fail(bool(loads), 'No ELF program LOAD headers')
-    allowed = []
-    for load in loads:
-        _, _, address, file_bytes, memory_bytes = (int(value, 16) for value in load[1:6])
-        sc8.fail(flash_start <= address < flash_limit and address + file_bytes <= flash_limit
-                 and file_bytes <= memory_bytes, f'ELF has file-backed bytes outside modeled Flash: {load!r}')
-        if address + memory_bytes > flash_limit:
-            allowed.append(f'Tried to access bytes at non-existing peripheral in range '
-                           f'<0x{flash_limit:08X}, 0x{address + memory_bytes - 1:08X}>.')
-    return allowed
-
 
 def script(elf, out, address, image):
     read = f'sysbus ReadByte {address}'
@@ -97,23 +76,14 @@ def script(elf, out, address, image):
     return '\n'.join(lines) + '\n'
 
 
-def verify(out, image, allowed_warnings):
+def verify(out, image, padding, standard):
     green = image == 'final'
     monitor = (out / 'monitor.log').read_text(encoding='utf-8', errors='replace')
-    warnings = re.findall(r'^.*\[WARNING\] sysbus: (Tried to access bytes at non-existing peripheral in range .*\.)$',
-                          monitor, re.M)
-    sc8.fail(warnings == allowed_warnings, f'Unexpected ELF load range warnings: {warnings!r}')
-    for warning in allowed_warnings:
-        monitor = monitor.replace(warning, '', 1)
-    sc8.fail(not sc8.FAULTS.search(monitor) and '0x00534338' in monitor,
-             'Renode monitor/platform/UART error or missing peer; see monitor.log')
-    sensor_rows = sc8.SC8_REPORT.findall(monitor)
-    aht_rows = sc8.AHT_REPORT.findall(monitor)
-    sc8.fail(all(tuple(row[0] for row in rows) == PHASES for rows in (sensor_rows, aht_rows)),
-             'Missing, unordered, or extra sensor reports')
-    sensor = {row[0]: row[1:] for row in sensor_rows}
-    aht = {row[0]: row[1:] for row in aht_rows}
-    sc8.verify_boot(out, sensor, aht)
+    sensor, aht = monitor_reports(sc8, out, list(PHASES), padding)
+    if standard:
+        verify_standard_boot(sc8, out, sensor, aht)
+    else:
+        sc8.verify_boot(out, sensor, aht)
     uart = {name: (out / (name + '.uart')).read_bytes() for name in PHASES[1:]}
     if green:
         body = command_body(sc8.fail, uart['watch-first'], 'watch-first', base.PROMPT,
@@ -142,49 +112,58 @@ def verify(out, image, allowed_warnings):
         sampled = phase == 'watch-first' or (phase == 'idle' and not green)
         sc8.verify_bus(phase, sensor[phase], sc8.REQUEST if sampled else '',
                        sc8.SAMPLE if sampled else '', (0,) if sampled else ())
-        bus = ';'.join((base.STATUS, base.TRIGGER, base.BUSY, base.WARM)) if sampled else ''
-        sc8.fail(aht[phase] == ('44444444', '0000', bus), f'Unexpected AHT20 bus in {phase}: {aht[phase]!r}')
+        bus = (base.STATUS, base.TRIGGER, base.BUSY, base.WARM) if sampled else ()
+        if standard:
+            verify_aht_bus(sc8.fail, phase, aht[phase], bus)
+        else:
+            sc8.fail(aht[phase] == ('44444444', '0000', ';'.join(bus)),
+                     f'Unexpected AHT20 bus in {phase}: {aht[phase]!r}')
     return dict(handoff_readbacks=dict(zip(READBACKS, readbacks, strict=True)),
                 idle_virtual_seconds='5.250', idle_sensor_requests=int(not green),
                 help_responded=green, handoff_prompts=uart['handoff'].count(base.PROMPT))
 
 
-def run(image, out):
-    inputs = (Path(__file__), HERE / 'acceptance.py', SC8_RUNNER, sc8.OLD / 'run_tests.py',
-              sc8.OLD / 'blue-pill.repl', sc8.REPL, *sc8.MODELS, *((RECEIPT,) if image == 'final' else ()))
+def run(image, out, override, expected, renode):
+    inputs = (Path(__file__), HERE / 'run.py', HERE / 'acceptance.py', SC8_RUNNER, sc8.OLD / 'run_tests.py',
+              sc8.OLD / 'blue-pill.repl', sc8.REPL, *sc8.MODELS,
+              *((RECEIPT,) if image == 'final' and override is None else ()))
     input_hashes = {path: base.digest(path) for path in inputs}
-    elf, expected_sha = image_identity(image)
+    elf, expected_sha = (override, expected) if override else image_identity(image)
     sc8.fail(base.digest(elf) == expected_sha, f'Unexpected ELF identity: {elf}')
     nm = base.ROOT / 'workspace/toolchain/bin/arm-none-eabi-nm.exe'
     nm_cmd = [str(nm), '--defined-only', '-S', str(elf)]
     nm_raw = subprocess.check_output(nm_cmd, timeout=15)
-    address = handoff_address(nm_raw.decode('ascii'))
+    nm_text = nm_raw.decode('ascii')
+    address = handoff_address(nm_text)
+    standard = image == 'final'
+    sc8.fail(not standard or any(line.split()[-2:] == ['T', 'rt_soft_i2c_init'] for line in nm_text.splitlines()),
+             'Final candidate lacks standard soft I2C')
     readelf_cmd = [str(nm.with_name('arm-none-eabi-readelf.exe')), '-lW', str(elf)]
     headers = subprocess.check_output(readelf_cmd, timeout=15)
-    allowed_warnings = loader_padding(headers.decode('ascii'))
-    version = subprocess.check_output([str(base.TOOL), '--version'], text=True, timeout=15).strip()
+    padding = flash_padding(elf)
+    version = subprocess.check_output([str(renode), '--version'], text=True, timeout=15).strip()
     sc8.fail(version.splitlines() and version.splitlines()[0] == base.VERSION, f'Wrong Renode: {version!r}')
-    sc8.fail(out.is_relative_to(AIR) and out != AIR, 'Evidence must be in a new air/ subdirectory')
+    sc8.fail(not out.is_relative_to(AIR), 'Write fresh evidence outside historical air/')
     out.mkdir(parents=True, exist_ok=False)
     (out / 'symbols.txt').write_bytes(nm_raw)
     (out / 'program-headers.txt').write_bytes(headers)
     resc = out / 'run.resc'
     resc.write_text(script(elf, out, address, image), encoding='utf-8')
-    args = [str(base.TOOL), '--disable-gui', '--console', '--plain', '--hide-analyzers',
+    args = [str(renode), '--disable-gui', '--console', '--plain', '--hide-analyzers',
             '--config', str(out / 'renode.config'), '-e', f'include {base.monitor_path(resc)}; quit']
-    summary = dict(image=image, elf=elf.relative_to(base.ROOT).as_posix(), elf_sha256=expected_sha,
+    summary = dict(image=image, elf=str(elf), elf_sha256=expected_sha, standard=standard,
                    renode=version, handoff_address=address, nm_command=nm_cmd, readelf_command=readelf_cmd,
-                   monitor_command=args, allowed_load_padding_warnings=allowed_warnings,
+                   monitor_command=args, elf_zero_fill_spill=padding,
                    runner_command=[sys.executable, *sys.argv], scope='Injected guest RAM flag; USART1 only, no USB CDC model',
                    input_sha256={p.relative_to(base.ROOT).as_posix(): sha for p, sha in input_hashes.items()})
     try:
         with (out / 'monitor.log').open('wb') as monitor:
             summary['renode_exit'] = subprocess.run(args, cwd=out, stdin=subprocess.DEVNULL, stdout=monitor,
-                                                    stderr=subprocess.STDOUT, timeout=120).returncode
+                                                    stderr=subprocess.STDOUT, timeout=240).returncode
         sc8.fail(summary['renode_exit'] == 0, f'Renode exited {summary["renode_exit"]}; see monitor.log')
         sc8.fail(base.digest(elf) == expected_sha and all(base.digest(p) == sha for p, sha in input_hashes.items()),
                  'ELF or simulator inputs changed while running')
-        summary.update(verify(out, image, allowed_warnings))
+        summary.update(verify(out, image, padding, standard))
         summary['verdict'] = 'GREEN' if image == 'final' else 'RED (expected regression)'
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         summary.update(verdict='ERROR', reason=str(exc))
@@ -200,10 +179,16 @@ def run(image, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', choices=IMAGES)
-    parser.add_argument('--out', required=True, type=Path, help='new evidence directory inside air/')
+    parser.add_argument('--out', required=True, type=Path, help='new evidence directory outside air/')
+    parser.add_argument('--elf', type=Path, help='explicit final candidate ELF instead of air/ artifact')
+    parser.add_argument('--expect-sha256', help='required with an explicit ELF')
+    parser.add_argument('--renode', type=Path, default=base.TOOL)
     args = parser.parse_args()
+    if bool(args.elf) != bool(args.expect_sha256) or (args.elf and args.image != 'final'):
+        parser.error('--elf and --expect-sha256 must be supplied together, and only for final')
     try:
-        return run(args.image, args.out.resolve())
+        return run(args.image, args.out.resolve(), args.elf.resolve() if args.elf else None,
+                   args.expect_sha256, args.renode.resolve())
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
         return 2

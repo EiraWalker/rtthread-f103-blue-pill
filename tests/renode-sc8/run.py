@@ -75,11 +75,12 @@ def fail(condition, message):
         raise ValueError(message)
 
 
-def machine(elf, gate):
+def machine(elf, gate, *, log_level=1):
     return [
         # Suppress asynchronous machine resume/pause INFO lines that can split
-        # the two model evidence reports on the shared console. Keep warnings/errors.
-        'logLevel 1',
+        # the two model evidence reports on the shared console. By default
+        # keep warnings/errors for automated acceptance.
+        f'logLevel {log_level}',
         'include ' + ' '.join(base.monitor_path(p) for p in MODELS),
         'mach create "blue-pill-sc8"',
         'machine LoadPlatformDescription ' + base.monitor_path(REPL),

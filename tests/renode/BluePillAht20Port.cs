@@ -75,15 +75,18 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
             }
             if (offset == 0x00 && (!ValidMode(6) || !ValidMode(7)))
                 sensor.RecordFault("PB6_PB7_NOT_FLOATING_OR_OPEN_DRAIN");
+            if (!wasClock && Clock && sensor.MasterMustReleaseSda && !Released(7))
+                sensor.RecordFault("MASTER_HELD_SDA_DURING_SLAVE_BIT");
             sensor.OnLines(wasClock, wasData, Clock, Data);
         }
 
-        // The fixture supports exactly the modes used by the candidate.
+        // Floating inputs never drive. Each STM32F1 GPIO output open-drain
+        // speed (10/2/50 MHz) drives only a zero; an ODR one releases the pad.
         private bool ClockEnabled => (rcc.ReadDoubleWord(0x18) & (1u << 3)) != 0;
         private bool Clock => Released(6) && !sensor.HoldScl;
         private bool Data => Released(7) && !sensor.PullsDataLow && !sensor.HoldSda;
         private bool Released(int pin) => Mode(pin) == 4 || (output & (1u << pin)) != 0;
-        private bool ValidMode(int pin) => Mode(pin) == 4 || Mode(pin) == 6;
+        private bool ValidMode(int pin) => Mode(pin) >= 4 && Mode(pin) <= 7;
         private uint Mode(int pin) => (lowConfig >> (4 * pin)) & 0xf;
         private readonly BluePillRcc rcc;
         private readonly Aht20Fixture sensor = new Aht20Fixture();

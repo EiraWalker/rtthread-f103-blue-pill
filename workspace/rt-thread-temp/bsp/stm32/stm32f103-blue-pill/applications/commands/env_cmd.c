@@ -1,6 +1,6 @@
 #include <finsh.h>
 #include <rtthread.h>
-#ifdef BSP_NANO_ST_USB_CDC
+#if defined(BSP_ST_USB_CDC) || defined(BSP_NANO_ST_USB_CDC)
 #include "st_cdc_console.h"
 #endif
 #include "drivers/sc8.h"
@@ -289,7 +289,7 @@ static void watch(void)
         /* Each read is bounded. Poll between samples, without a second shell reader. */
         do
         {
-#ifdef BSP_NANO_ST_USB_CDC
+#if defined(BSP_ST_USB_CDC) || defined(BSP_NANO_ST_USB_CDC)
             /* FinSH owns the RX reset; let it resume after a transport change. */
             if (bluepill_st_cdc_handoff_pending())
                 return;

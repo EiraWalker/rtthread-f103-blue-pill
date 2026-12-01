@@ -24,7 +24,15 @@ config BSP_NANO_ST_USB_CDC
     depends on RT_USING_NANO && RT_USING_MSH && BSP_NANO_USART1_RX_IRQ
     select RT_USING_NANO_CONSOLE_RX_RESET
     default n
-rsource "../libraries/Kconfig"
+
+# Shared STM32 HAL drivers consume these SoC symbols. The upstream library
+# Kconfig is not part of this trimmed vendor checkout.
+config SOC_FAMILY_STM32
+    bool
+
+config SOC_SERIES_STM32F1
+    bool
+    select SOC_FAMILY_STM32
 
 config BSP_NANO_USART1_RX_IRQ
     bool
@@ -32,4 +40,14 @@ config BSP_NANO_USART1_RX_IRQ
 
 if !RT_USING_NANO
 rsource "board/Kconfig"
+
+config FINSH_USING_CONSOLE_HOOK
+    bool
+
+config BSP_ST_USB_CDC
+    bool "Standalone STM32Cube USB CDC shell console"
+    depends on RT_USING_MSH && RT_USING_DEVICE && BSP_USING_UART1 && !BSP_USING_USBD
+    depends on RT_USING_SERIAL_V1
+    select FINSH_USING_CONSOLE_HOOK
+    default y
 endif

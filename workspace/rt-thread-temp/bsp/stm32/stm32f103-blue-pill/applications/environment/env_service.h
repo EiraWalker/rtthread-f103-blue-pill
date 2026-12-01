@@ -20,7 +20,7 @@ struct env_sample
 };
 
 /* Take one fresh reading from each sensor, even if the other fails. A value is
- * valid only when that sensor's error is NULL. Caller serializes sampling. */
+ * valid only when that sensor's error is NULL. Drivers serialize their transactions. */
 struct env_sample env_sample_once(void);
 
 #endif

@@ -1,6 +1,6 @@
 # Blue Pill `air` firmware
 
-On December 1, 2026, this build was flashed to the physical Blue Pill over SWD. Independent readback matched all 56,216 image bytes and confirmed no changes outside pages 0–54. After reset, the Flash boot vector matched and the RT-Thread tick advanced. The local record is `board-deployment/20261201-155321-348001-program/receipt.json`. Physical MSH and sensor readings are not verified by this deployment.
+The physical Blue Pill has **128 KiB of verified usable Flash**; see [`flashinfo-128k/capacity-verification.json`](../flashinfo-128k/capacity-verification.json). This standard RT-Thread build links and tests within the lower 64 KiB for compatibility with nominal STM32F103C8 targets. Its 63,800-byte image passed 30/30 Renode integration checks plus the FinSH console handoff test. On December 2, 2026 it was installed over SWD: independent readback matched the complete image, pages 63–127 were unchanged, and the RT-Thread tick advanced after reset. The local receipt is `board-deployment/20261202-054815-871710-standard/receipt.json`, separate from the preceding Nano deployment. Physical USB enumeration, MSH, and sensor readings remain unverified.
 
 ## MSH
 
@@ -14,13 +14,13 @@ On December 1, 2026, this build was flashed to the physical Blue Pill over SWD. 
 
 Use a monospaced terminal with ANSI 256-color support and a dark theme for the intended appearance. Both views share the same title, rule, and row renderer. Dashboard rules are 56 columns wide; sensor table rules are 50. No cursor movement or screen clearing is used. A failed metric displays `N/A` (`Unavailable` in the dashboard rating column); errors and SC8 range warnings appear below either table. The old double-hyphen subcommands are rejected. The host runner's own options (such as `--interactive`) have not changed.
 
-The command uses AHT20 software I²C on PB6/PB7 and the SC8 query protocol over USART2 on PA2/PA3. The standalone `aht20_hw` hardware-I²C diagnostic is not included in this image. The first SC8 query stops that module's unsolicited UART stream until its next power cycle. One failed sensor does not suppress the other's fresh result. Invalid sensor frames are never rated; a CRC-valid SC8 result outside the module's specified range is printed and flagged.
+The sensors are read-only RT-Thread devices named `aht20` and `sc8`, not MSH commands. Use `list device` to see their registrations. AHT20 uses the RT-Thread `swi2c1` bus on PB6/PB7 at address `0x38`; SC8 uses the RT-Thread Serial Framework's `uart2` on PA2/PA3 at 9600 8N1. The standalone `aht20_hw` hardware-I²C diagnostic is not included. The first SC8 query stops that module's unsolicited UART stream until its next power cycle. One failed sensor does not suppress the other's fresh result. Invalid sensor frames are never rated; a CRC-valid SC8 result outside the module's specified range is printed and flagged. STM32Cube USB CDC remains a separate console transport; it is not in the device list.
 
 ## Source and release
 
 In `workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/applications/`, `drivers/` owns sensor protocols, `environment/` owns acquisition orchestration and the rating tables, and `commands/env_cmd.c` owns MSH argument handling and presentation. `air classify` displays the same threshold table consumed by the classifier. AHT20 classifications use the displayed hundredths, not floating-point calculations.
 
-`image-verification.json` records the exact ELF/BIN checksums and compiled inputs. `build.log` records the build. `driver-baseline/` preserves the previous command sources; historical test builders that expect the old command exports are not validators for `air`.
+`image-verification.json` records the exact ELF/BIN checksums and selected source hashes. `driver-baseline/` preserves the previous command sources; historical test builders that expect the old command exports are not validators for `air`.
 
 ## Renode acceptance (PowerShell)
 

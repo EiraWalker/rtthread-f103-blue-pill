@@ -154,14 +154,14 @@ void finsh_set_prompt_mode(rt_uint32_t prompt_mode)
     shell->prompt_mode = prompt_mode;
 }
 
-#ifdef RT_USING_NANO_CONSOLE_RX_RESET
-/* Optional transport-neutral notification for a Nano console input reset. */
+#if defined(RT_USING_NANO_CONSOLE_RX_RESET) || defined(FINSH_USING_CONSOLE_HOOK)
+/* Optional notification when a BSP console switches input streams. */
 extern int rt_hw_console_take_rx_reset(void);
 #endif
 
 int finsh_getchar(void)
 {
-#ifdef RT_USING_DEVICE
+#if defined(RT_USING_DEVICE) && !defined(FINSH_USING_CONSOLE_HOOK)
     char ch = 0;
 #ifdef RT_USING_POSIX_STDIO
     if(read(rt_posix_stdio_get_console(), &ch, 1) > 0)
@@ -200,7 +200,7 @@ int finsh_getchar(void)
 #else
     extern signed char rt_hw_console_getchar(void);
     return rt_hw_console_getchar();
-#endif /* RT_USING_DEVICE */
+#endif
 }
 
 #if !defined(RT_USING_POSIX_STDIO) && defined(RT_USING_DEVICE)
@@ -554,7 +554,7 @@ static void finsh_thread_entry(void *parameter)
     shell->echo_mode = 0;
 #endif
 
-#if !defined(RT_USING_POSIX_STDIO) && defined(RT_USING_DEVICE)
+#if !defined(RT_USING_POSIX_STDIO) && defined(RT_USING_DEVICE) && !defined(FINSH_USING_CONSOLE_HOOK)
     /* set console device as shell device */
     if (shell->device == RT_NULL)
     {
@@ -584,7 +584,7 @@ static void finsh_thread_entry(void *parameter)
     while (1)
     {
         ch = (int)finsh_getchar();
-#ifdef RT_USING_NANO_CONSOLE_RX_RESET
+#if defined(RT_USING_NANO_CONSOLE_RX_RESET) || defined(FINSH_USING_CONSOLE_HOOK)
         if (rt_hw_console_take_rx_reset())
         {
             finsh_shell_reset_line(shell);
