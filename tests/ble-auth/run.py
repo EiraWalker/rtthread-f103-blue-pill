@@ -20,6 +20,7 @@ import run as air
 sc8, base = air.sc8, air.base
 KEY = bytes(range(1, 33))  # public, synthetic only
 UID = bytes(range(0x10, 0x1c))
+ECHO_BURST = b'version 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst'
 
 
 def handshake_packet(kind, data):
@@ -41,9 +42,8 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def load_frames(data, key):
-    seq = 1
-    output = bytearray()
+def load_frames(data, key, seq=1):
+    payloads = []
     while data:
         require(data[:3] == bytes((0xb7, 1, 0x11)), 'invalid S2C header')
         size = 5 + int.from_bytes(data[3:5], 'big')
@@ -51,8 +51,9 @@ def load_frames(data, key):
         require(len(packet) == size and 30 <= size <= 93, 'invalid S2C length')
         require(int.from_bytes(packet[5:13], 'big') == seq, 'unexpected S2C sequence')
         require(hmac.compare_digest(packet[-16:], mac(key, packet[:-16])[:16]), 'bad S2C tag')
-        output.extend(packet[13:-16]); seq += 1
-    return bytes(output)
+        payloads.append(packet[13:-16])
+        seq += 1
+    return payloads
 
 
 def build_script(elf, out):
@@ -89,6 +90,7 @@ def build_script(elf, out):
     c = exchange(3, 1, bytes(range(0x40, 0x50)))
     abandoned = exchange(3, 2, bytes(range(0x50, 0x60)))
     retry = exchange(3, 3, bytes(range(0x60, 0x70)))
+    after_close = exchange(3, 4, bytes(range(0x70, 0x80)))
     up, down = 'sysbus.gpioPortB SetBleLink true', 'sysbus.gpioPortB SetBleLink false'
     phase('boot', delay('0.300'))
     phase('legacy-rejected', *inp(1, b'ble msh on\r'), delay('0.100'), up, delay('0.025'),
@@ -118,7 +120,17 @@ def build_script(elf, out):
           *inp(3, abandoned[0]), delay('5.150'), *inp(1, b'ble auth status\r'), delay('0.140'))
     phase('retry-after-cooldown', delay('1.150'), *inp(3, retry[0]), delay('0.110'),
           *inp(3, retry[2]), delay('0.210'))
-    return script, (a, b, c, abandoned, retry)
+    # The UART still receives paced wire bytes; one authenticated packet releases
+    # the whole printable burst to FinSH, which echoes one character per write.
+    phase('finsh-echo', *inp(3, frame(0x10, 1, ECHO_BURST, retry[4])), delay('0.170'))
+    phase('finsh-enter', *inp(3, frame(0x10, 2, b'\r', retry[4])), delay('0.200'))
+    phase('explicit-disconnect', *inp(3, frame(0x10, 3, b'ble disconnect\r', retry[4])), delay('0.220'))
+    phase('closed-session', *inp(3, frame(0x10, 4, b'help\r', retry[4])), delay('0.100'),
+          *inp(1, b'help\r'), delay('0.170'))
+    phase('after-explicit-reconnect', down, delay('0.035'), up, delay('0.035'),
+          *inp(3, after_close[0]), delay('0.110'), *inp(3, after_close[2]), delay('0.200'),
+          *inp(3, frame(0x10, 1, b'version\r', after_close[4])), delay('0.200'))
+    return script, (a, b, c, abandoned, retry, after_close)
 
 
 def main():
@@ -126,6 +138,8 @@ def main():
     for arg in ('elf', 'renode', 'out'):
         parser.add_argument('--' + arg, type=Path, required=True)
     parser.add_argument('--expect-sha256', required=True)
+    parser.add_argument('--require-async-aggregation', action='store_true',
+                        help='fail if the FinSH echo burst is sent as one authenticated frame per byte')
     args = parser.parse_args()
     elf, out = args.elf.resolve(), args.out.resolve()
     sha = hashlib.sha256(elf.read_bytes()).hexdigest()
@@ -133,7 +147,7 @@ def main():
         parser.error('ELF SHA-256 does not match --expect-sha256')
     padding = air.flash_padding(elf, flash_kib=128)
     out.mkdir(parents=True)
-    script, (a, b, c, abandoned, retry) = build_script(elf, out)
+    script, (a, b, c, abandoned, retry, after_close) = build_script(elf, out)
     program = out / 'run.resc'
     program.write_text('\n'.join(script) + '\n', encoding='utf-8')
     with (out / 'monitor.log').open('wb') as log:
@@ -153,7 +167,7 @@ def main():
     require(ble('restart-challenge') == c[1], 'restart wire challenge differs from peer')
     require(ble('restart-proof').startswith(c[3]), 'restart DONE differs from peer')
     joined = ble('proof')[len(a[3]):] + ble('shell') + ble('remote-key-rejected')
-    decoded = load_frames(joined, a[5]); (out / 'authenticated-msh.txt').write_bytes(decoded)
+    decoded = b''.join(load_frames(joined, a[5])); (out / 'authenticated-msh.txt').write_bytes(decoded)
     require(base.PROMPT in decoded and b'version\r\n' in decoded and b'RT-Thread' in decoded,
             'authenticated native prompt or reply missing')
     require(b'key and MSH settings require local USB/UART' in decoded, 'remote key administration was not rejected')
@@ -172,8 +186,30 @@ def main():
             'abandoned handshake did not expire')
     recovery = ble('retry-after-cooldown')
     expected = retry[1] + retry[3]
-    require(recovery.startswith(expected) and base.PROMPT in load_frames(recovery[len(expected):], retry[5]),
-            'fresh handshake did not recover after cooldown')
+    require(recovery.startswith(expected), 'fresh handshake did not recover after cooldown')
+    prompt_payloads = load_frames(recovery[len(expected):], retry[5])
+    require(base.PROMPT in b''.join(prompt_payloads), 'native prompt missing after cooldown')
+    seq = len(prompt_payloads) + 1
+    echo_payloads = load_frames(ble('finsh-echo'), retry[5], seq)
+    require(b''.join(echo_payloads) == ECHO_BURST, 'FinSH echo burst changed, reordered, or missing')
+    echo_payload_lengths = [len(payload) for payload in echo_payloads]
+    seq += len(echo_payloads)
+    enter_payloads = load_frames(ble('finsh-enter'), retry[5], seq)
+    entered = b''.join(enter_payloads)
+    require(entered.startswith(b'\r\n') and b'RT-Thread' in entered and entered.endswith(base.PROMPT),
+            'FinSH did not preserve CRLF, execute the echoed line, and return to its prompt')
+    seq += len(enter_payloads)
+    closed = b''.join(load_frames(ble('explicit-disconnect'), retry[5], seq))
+    require(closed == b'ble disconnect\r\nble: session closed\r\n',
+            'explicit disconnect did not deliver its complete authenticated reply before revocation')
+    require(not ble('closed-session') and b'RT-Thread shell commands:' in local('closed-session'),
+            'explicit disconnect did not block further BLE MSH and restore local ownership')
+    reconnected = ble('after-explicit-reconnect')
+    expected = after_close[1] + after_close[3]
+    require(reconnected.startswith(expected), 'fresh handshake failed after explicit disconnect and link cycle')
+    reopened = b''.join(load_frames(reconnected[len(expected):], after_close[5]))
+    require(base.PROMPT in reopened and b'version\r\n' in reopened and reopened.endswith(base.PROMPT),
+            'fresh session did not resume the native shell after explicit disconnect')
     records = [json.loads(line[5:]) for line in ble('telemetry-connected-no-auth').splitlines() if line.startswith(b'@AIR ')]
     require(records and all(rec['v'] == 2 and rec['co2_ppm'] == 522 for rec in records),
             'expected independent telemetry is missing or malformed')
@@ -184,12 +220,18 @@ def main():
         if row is None or int(row[1]) >= 90:
             raise ValueError(f'{name} stack watermark missing or >= 90%')
         stacks[name] = int(row[1])
-    result = dict(verdict='PASS', elf_sha256=sha, authenticated_msh=True, byte_stream='authenticated S2C',
+    coalesced = len(echo_payloads) < len(ECHO_BURST)
+    result = dict(verdict='FAIL' if args.require_async_aggregation and not coalesced else 'PASS',
+                  elf_sha256=sha, authenticated_msh=True, byte_stream='authenticated S2C',
                   persisted_after_reset=True, reconnect_challenge_distinct=True, telemetry=records,
                   stack_high_water_percent=stacks, cancelled_provisioning_does_not_echo=True,
-                  abandoned_handshake_expires_and_recovers=True)
+                  abandoned_handshake_expires_and_recovers=True, explicit_disconnect_flush_and_reconnect=True,
+                  finsh_echo_bytes=len(ECHO_BURST), finsh_echo_frame_payload_lengths=echo_payload_lengths,
+                  finsh_echo_coalesced=coalesced)
     (out / 'summary.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(result, indent=2))
+    require(result['verdict'] == 'PASS', f'FinSH echo did not coalesce: {len(ECHO_BURST)} echo bytes in '
+            f'{len(echo_payloads)} authenticated frames; payload lengths {echo_payload_lengths}')
 
 
 if __name__ == '__main__':
