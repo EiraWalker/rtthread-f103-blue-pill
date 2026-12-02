@@ -158,6 +158,9 @@ void finsh_set_prompt_mode(rt_uint32_t prompt_mode)
 /* Optional notification when a BSP console switches input streams. */
 extern int rt_hw_console_take_rx_reset(void);
 #endif
+#if defined(FINSH_USING_CONSOLE_HOOK) && defined(BSP_USING_DX32_PM1AT)
+extern rt_bool_t rt_hw_console_admit_command(void);
+#endif
 
 int finsh_getchar(void)
 {
@@ -900,6 +903,10 @@ static void finsh_thread_entry(void *parameter)
         /* handle end of line, break */
         if (ch == '\r' || ch == '\n')
         {
+#if defined(FINSH_USING_CONSOLE_HOOK) && defined(BSP_USING_DX32_PM1AT)
+            if (!rt_hw_console_admit_command())
+                continue; /* The pending reset discards the line and redraws the prompt. */
+#endif
 #ifdef FINSH_USING_HISTORY
             shell_push_history(shell);
 #endif

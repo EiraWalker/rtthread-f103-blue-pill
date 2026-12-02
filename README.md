@@ -1,6 +1,6 @@
 # STM32F103C8T6 Blue Pill — RT-Thread + MSH
 
-**Start here:** [接线说明](WIRING.md) · [可复现构建 / 依赖](BUILD.md) · [`air` 命令验收](tests/renode-air/README.md).
+**Start here:** [接线说明](WIRING.md) · [可复现构建 / 依赖](BUILD.md) · [`air` 命令验收](tests/renode-air/README.md) · [可选 BLE MSH 认证](BLE-AUTH.md).
 
 The current tracked source is `workspace/rt-thread-temp/`. The `air` candidate builds from that tree. Older sections keep historical board and workspace context; references to local captures, caches, and deployment receipts are not dependencies and those files are not tracked.
 

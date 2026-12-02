@@ -10,9 +10,53 @@
 #include <board.h>
 #include <finsh.h>
 #include "dx32_ble.h"
+#include "ble_auth/secure_transport.h"
+#include "ble_auth/local_console.h"
 #endif
 
 static rt_device_t console_uart;
+
+#ifdef BSP_USING_DX32_PM1AT
+enum secret_tail
+{
+    SECRET_TAIL_NONE,
+    SECRET_TAIL_OPTIONAL_LF,
+    SECRET_TAIL_LINE,
+    SECRET_TAIL_COMMAND_LF,
+};
+
+/* A handoff changes who owns FinSH, not where late hidden input can arrive. */
+static enum secret_tail usb_secret_tail, uart_secret_tail;
+
+static bool secret_line_pending(enum secret_tail tail)
+{
+    return tail == SECRET_TAIL_LINE || tail == SECRET_TAIL_COMMAND_LF;
+}
+
+static int filter_secret_tail(enum secret_tail *tail, int input)
+{
+    if (input < 0)
+        return input;
+    if (*tail == SECRET_TAIL_OPTIONAL_LF)
+    {
+        *tail = SECRET_TAIL_NONE;
+        return input == '\n' ? ST_CDC_INPUT_NO_DATA : input;
+    }
+    if (*tail == SECRET_TAIL_COMMAND_LF)
+    {
+        *tail = SECRET_TAIL_LINE;
+        if (input == '\n')
+            return ST_CDC_INPUT_NO_DATA; /* LF belongs to the MSH command. */
+    }
+    if (*tail == SECRET_TAIL_LINE)
+    {
+        if (input == '\r' || input == '\n')
+            *tail = input == '\r' ? SECRET_TAIL_OPTIONAL_LF : SECRET_TAIL_NONE;
+        return ST_CDC_INPUT_NO_DATA;
+    }
+    return input;
+}
+#endif
 
 void bluepill_console_init(void)
 {
@@ -28,13 +72,24 @@ void bluepill_console_init(void)
 void bluepill_st_uart_discard_rx(void)
 {
     rt_uint8_t discarded[16];
+#ifdef BSP_USING_DX32_PM1AT
+    rt_ssize_t count;
+#endif
 
     if (console_uart != RT_NULL)
     {
+#ifdef BSP_USING_DX32_PM1AT
+        while ((count = rt_device_read(console_uart, 0, discarded, sizeof(discarded))) > 0)
+        {
+            for (rt_ssize_t i = 0; i < count && uart_secret_tail != SECRET_TAIL_NONE; ++i)
+                (void)filter_secret_tail(&uart_secret_tail, discarded[i]);
+        }
+#else
         while (rt_device_read(console_uart, 0, discarded, sizeof(discarded)) > 0)
         {
             /* Drain the serial framework's RX FIFO, not the hardware UART. */
         }
+#endif
     }
 }
 
@@ -47,136 +102,135 @@ static int local_uart_byte(void)
 }
 
 #ifdef BSP_USING_DX32_PM1AT
-/* A local operator arms a fixed window, not a remote connection or login. */
-#define BLE_MSH_WINDOW_SECONDS 60
-#define BLE_MSH_CLAIM 0x1d /* Ctrl+] */
-#define BLE_CTRL_C    0x03
-
-enum ble_msh_state { BLE_CLOSED, BLE_ARMED, BLE_OWNED };
-static enum ble_msh_state ble_state;
-static rt_tick_t armed_at;
 static rt_thread_t shell_thread;
-static rt_bool_t uart_override;
+static uint32_t ble_owner;
+static bool uart_override, last_local_usb, secret_command_lf;
 static int console_rx_reset;
-static int replay_usb = ST_CDC_INPUT_NO_DATA;
+static int replay_local = ST_CDC_INPUT_NO_DATA;
 
-/* Clock wrap is safe: the window is much shorter than the tick period. */
-static rt_bool_t ble_expired(void)
+static int poll_local_uart(void)
 {
-    return (rt_tick_t)(rt_tick_get() - armed_at) >= BLE_MSH_WINDOW_SECONDS * RT_TICK_PER_SECOND;
+    return filter_secret_tail(&uart_secret_tail, local_uart_byte());
 }
 
-static rt_bool_t ble_shell_tx_allowed(void)
+static int poll_local_usb(void)
 {
-    return ble_state == BLE_OWNED && !ble_expired() && !bluepill_st_cdc_handoff_pending();
+    return filter_secret_tail(&usb_secret_tail, bluepill_st_cdc_console_poll());
+}
+
+static int deliver_local_byte(int input, bool usb)
+{
+    last_local_usb = usb;
+    secret_command_lf = input == '\r';
+    return input;
 }
 
 static void close_ble(void)
 {
-    if (ble_state == BLE_OWNED)
+    if (ble_owner)
+    {
+        bp_secure_revoke();
         console_rx_reset = FINSH_CONSOLE_RESET_HISTORY;
-    ble_state = BLE_CLOSED;
+    }
+    ble_owner = 0;
 }
 
-/* Only FinSH calls this with PRIMASK set. USB wins a tie. */
-static rt_bool_t local_preempts_ble(void)
+/* Do not revoke a newer session because the old FinSH owner went away. */
+static bool drop_stale_ble_owner(void)
+{
+    if (!ble_owner || bp_secure_generation() == ble_owner)
+        return false;
+    ble_owner = 0;
+    console_rx_reset = FINSH_CONSOLE_RESET_HISTORY;
+    return true;
+}
+
+/* Called only by FinSH with interrupts masked. USB wins a tie. */
+static bool local_preempts_ble(void)
 {
     int usb, uart;
 
     if (bluepill_st_cdc_handoff_pending())
-        return RT_TRUE;
-    usb = bluepill_st_cdc_console_poll();
-    uart = usb < 0 ? local_uart_byte() : ST_CDC_INPUT_NO_DATA;
-    if (usb < 0 && uart < 0 && !ble_expired())
-        return RT_FALSE;
-    if (usb >= 0)
-        uart_override = RT_FALSE;
-    else if (uart >= 0)
-    {
-        uart_override = RT_TRUE;
-        bluepill_st_uart_discard_rx();
-    }
-    close_ble();
-    return RT_TRUE;
-}
-
-/* FinSH is the sole reader. The USB IRQ can change local configuration
- * independently; poll it and both serial FIFOs with interrupts masked. */
-static int poll_console(void)
-{
-    int usb;
-
-    if (bluepill_st_cdc_handoff_pending() || console_rx_reset != 0)
-        return ST_CDC_INPUT_NO_DATA;
-
-    if (ble_state == BLE_OWNED)
-    {
-        /* Physical input wins, even if CDC is configured but idle. Consume
-         * the recovery key and present a clean local prompt. */
-        if (local_preempts_ble())
-            return ST_CDC_INPUT_NO_DATA;
-        usb = bluepill_dx32_read_byte();
-        if (usb == BLE_CTRL_C)
-            console_rx_reset = 1; /* Also deliver Ctrl+C to an active air watch. */
-        if (usb == BLE_MSH_CLAIM)
-        {
-            console_rx_reset = FINSH_CONSOLE_RESET_HISTORY; /* Resync the editor. */
-            return ST_CDC_INPUT_NO_DATA;
-        }
-        return usb;
-    }
-    if (replay_usb >= 0)
-    {
-        usb = replay_usb;
-        replay_usb = ST_CDC_INPUT_NO_DATA;
-        return usb;
-    }
-    usb = bluepill_st_cdc_console_poll();
-    if (uart_override && usb >= 0)
     {
         close_ble();
-        uart_override = RT_FALSE;
-        replay_usb = usb;
-        console_rx_reset = 1;
-        return ST_CDC_INPUT_NO_DATA;
+        return true;
     }
-    if (usb == ST_CDC_INPUT_UART || uart_override)
-        usb = local_uart_byte();
+    if (drop_stale_ble_owner())
+        return true;
+    usb = poll_local_usb();
+    uart = usb < 0 ? poll_local_uart() : ST_CDC_INPUT_NO_DATA;
+    if (usb < 0 && uart < 0)
+        return false;
+    uart_override = usb < 0;
+    if (uart_override)
+        bluepill_st_uart_discard_rx();
+    close_ble();
+    return true;
+}
 
-    if (ble_state == BLE_ARMED)
+static int poll_console(void)
+{
+    int input, uart = ST_CDC_INPUT_NO_DATA;
+
+    if (bluepill_st_cdc_handoff_pending() || console_rx_reset)
+        return ST_CDC_INPUT_NO_DATA;
+    if (ble_owner)
     {
-        /* An idle USB connection must not hide UART1's cancellation. */
-        if (usb == ST_CDC_INPUT_NO_DATA && !uart_override && local_uart_byte() == BLE_CTRL_C)
-        {
-            uart_override = RT_TRUE;
-            bluepill_st_uart_discard_rx();
-            usb = BLE_CTRL_C;
-        }
-        if (ble_expired() || usb == BLE_CTRL_C)
-        {
-            close_ble();
-            if (usb == BLE_CTRL_C)
-                console_rx_reset = 1;
-        }
-        else if (usb < 0)
-        {
-            /* Discard status notices and arbitrary input before the explicit
-             * claim. Bound the masked time even under UART flood. */
-            for (int i = 0; i < 16; ++i)
-            {
-                int byte = bluepill_dx32_read_byte();
-                if (byte < 0)
-                    break;
-                if (byte == BLE_MSH_CLAIM)
-                {
-                    ble_state = BLE_OWNED;
-                    console_rx_reset = FINSH_CONSOLE_RESET_HISTORY;
-                    break;
-                }
-            }
-        }
+        if (local_preempts_ble())
+            return ST_CDC_INPUT_NO_DATA;
+        input = bp_secure_read();
+        if (input == 0x03)
+            console_rx_reset = 1; /* Ctrl+C also cancels air watch. */
+        return input;
     }
-    return usb;
+    if (replay_local >= 0)
+    {
+        input = replay_local;
+        replay_local = ST_CDC_INPUT_NO_DATA;
+        return deliver_local_byte(input, true);
+    }
+    input = poll_local_usb();
+    /* Also drain a quarantined UART while USB owns the shell. Never consume
+     * ordinary UART input unless it is eligible to reach the shell. */
+    if (secret_line_pending(uart_secret_tail) ||
+        (input < 0 && (input == ST_CDC_INPUT_UART || uart_override ||
+                       secret_line_pending(usb_secret_tail))))
+        uart = poll_local_uart();
+    if (input >= 0)
+    {
+        if (uart_override)
+        {
+            uart_override = false;
+            replay_local = input;
+            console_rx_reset = 1;
+            return ST_CDC_INPUT_NO_DATA;
+        }
+        return deliver_local_byte(input, true);
+    }
+    if (uart >= 0)
+    {
+        if (secret_line_pending(usb_secret_tail))
+            uart_override = true;
+        return deliver_local_byte(uart, false);
+    }
+    ble_owner = bp_secure_generation();
+    if (ble_owner)
+    {
+        /* Reset native editor/history before delivering any authenticated RX. */
+        console_rx_reset = FINSH_CONSOLE_RESET_HISTORY;
+    }
+    return ST_CDC_INPUT_NO_DATA;
+}
+
+rt_bool_t rt_hw_console_admit_command(void)
+{
+    rt_base_t key = rt_hw_interrupt_disable();
+    /* This is the admission point, not a lock held across MSH execution.
+     * A later invalidation cancels only subsequent commands. */
+    rt_bool_t admit = !drop_stale_ble_owner() && !console_rx_reset &&
+                      !bluepill_st_cdc_handoff_pending();
+    rt_hw_interrupt_enable(key);
+    return admit;
 }
 
 int rt_hw_console_take_rx_reset(void)
@@ -187,8 +241,8 @@ int rt_hw_console_take_rx_reset(void)
     if (bluepill_st_cdc_take_rx_reset())
     {
         close_ble();
-        uart_override = RT_FALSE;
-        replay_usb = ST_CDC_INPUT_NO_DATA;
+        uart_override = false;
+        replay_local = ST_CDC_INPUT_NO_DATA;
         if (console_rx_reset == 0)
             console_rx_reset = 1;
     }
@@ -198,12 +252,11 @@ int rt_hw_console_take_rx_reset(void)
     return reset;
 }
 
-/* Poll local input/expiry and revoke BLE ownership if either requests it. */
 rt_bool_t bluepill_dx32_poll_handoff(void)
 {
     rt_base_t key = rt_hw_interrupt_disable();
-    rt_bool_t pending = console_rx_reset != 0 || bluepill_st_cdc_handoff_pending() ||
-                       (ble_state == BLE_OWNED && local_preempts_ble());
+    rt_bool_t pending = console_rx_reset || bluepill_st_cdc_handoff_pending() ||
+                       (ble_owner && local_preempts_ble());
     rt_hw_interrupt_enable(key);
     return pending;
 }
@@ -237,55 +290,75 @@ static int fixed_console(int argc, char **argv)
 {
     RT_UNUSED(argc);
     RT_UNUSED(argv);
-    rt_kprintf("console: fixed routes; use the local console to arm BLE MSH\n");
+    rt_kprintf("console: fixed USB/UART and authenticated BLE routes\n");
     return -RT_EPERM;
 }
 MSH_CMD_EXPORT_ALIAS(fixed_console, console, show fixed console policy);
 
-static int ble(int argc, char **argv)
+/* The MSH handler reads secrets from the originating local transport, not
+ * through FinSH's editor, echo, history or command-line storage. */
+bool bp_console_is_local(void)
 {
-    if (argc == 3 && rt_strcmp(argv[1], "msh") == 0)
+    return in_shell_thread() && !ble_owner && !console_rx_reset &&
+           !bluepill_st_cdc_handoff_pending();
+}
+
+int bp_console_secret_byte(void)
+{
+    rt_base_t flags = rt_hw_interrupt_disable();
+    int byte = -1;
+    if (bp_console_is_local())
     {
-        if (rt_strcmp(argv[2], "off") == 0)
+        if (last_local_usb)
         {
-            rt_kprintf("ble: MSH closed\n");
-            close_ble();
-            return RT_EOK;
+            byte = bluepill_st_cdc_console_poll();
+            if (byte == ST_CDC_INPUT_UART)
+                byte = -2; /* Origin went away. Never fall back for a secret. */
         }
-        if (rt_strcmp(argv[2], "on") == 0)
+        else
+            byte = local_uart_byte();
+        if (byte >= 0 && secret_command_lf)
         {
-            rt_base_t key;
-            if (ble_state == BLE_OWNED)
-            {
-                rt_kprintf("ble: arm from the local console only\n");
-                return -RT_EPERM;
-            }
-            if (!bluepill_dx32_ready())
-            {
-                rt_kprintf("ble: uart3 unavailable\n");
-                return -RT_ENOSYS;
-            }
-            key = rt_hw_interrupt_disable();
-            bluepill_dx32_discard_rx();
-            shell_thread = rt_thread_self();
-            armed_at = rt_tick_get();
-            ble_state = BLE_ARMED;
-            rt_hw_interrupt_enable(key);
-            rt_kprintf("ble: MSH armed for %u s; send Ctrl+] to claim; local Ctrl+C takes back\n",
-                       BLE_MSH_WINDOW_SECONDS);
-            return RT_EOK;
+            secret_command_lf = false;
+            if (byte == '\n')
+                byte = ST_CDC_INPUT_NO_DATA;
         }
     }
-    rt_kprintf("Usage: ble msh on|off\n");
-    return -RT_EINVAL;
+    else
+        byte = -2;
+    rt_hw_interrupt_enable(flags);
+    return byte;
 }
-MSH_CMD_EXPORT(ble, Arm or close the trusted bench BLE MSH window);
+
+void bp_console_secret_end(int delimiter)
+{
+    rt_base_t flags = rt_hw_interrupt_disable();
+    enum secret_tail *tail = last_local_usb ? &usb_secret_tail : &uart_secret_tail;
+
+    if (delimiter < 0)
+        *tail = secret_command_lf ? SECRET_TAIL_COMMAND_LF : SECRET_TAIL_LINE;
+    else
+    {
+        *tail = delimiter == '\r' ? SECRET_TAIL_OPTIONAL_LF : SECRET_TAIL_NONE;
+        if (!last_local_usb)
+            bluepill_st_uart_discard_rx();
+        else
+        {
+            int byte;
+            while ((byte = bluepill_st_cdc_console_poll()) >= 0)
+                (void)filter_secret_tail(tail, byte);
+        }
+    }
+    rt_hw_interrupt_enable(flags);
+}
 #endif
 
 signed char rt_hw_console_getchar(void)
 {
     rt_base_t key = rt_hw_interrupt_disable();
 #ifdef BSP_USING_DX32_PM1AT
+    if (shell_thread == RT_NULL)
+        shell_thread = rt_thread_self();
     int input = poll_console();
 #else
     int input = bluepill_st_cdc_console_poll();
@@ -307,12 +380,12 @@ signed char rt_hw_console_getchar(void)
 void rt_hw_console_output(const char *str)
 {
 #ifdef BSP_USING_DX32_PM1AT
-    /* Background/kernel diagnostics stay local, not on the bench shell. */
+    /* Background/kernel diagnostics stay local, not in the BLE session. */
     if (in_shell_thread())
     {
-        if (ble_state == BLE_OWNED)
+        if (ble_owner)
         {
-            bluepill_dx32_console_write(str, ble_shell_tx_allowed);
+            bp_secure_write_shell(ble_owner, str);
             return;
         }
         if (console_rx_reset == FINSH_CONSOLE_RESET_HISTORY)

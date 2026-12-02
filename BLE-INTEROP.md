@@ -1,6 +1,11 @@
 # Blue Pill ↔ DX32-PM1AT ↔ ESP-IDF
 
-## Receiver contract (version 2)
+> The current firmware uses [BLE-AUTH.md](BLE-AUTH.md) for MSH. The raw-shell
+> authorization and raw-shell simulation steps below describe the historical
+> `58a6530` firmware only. The `@AIR` v2 fields remain current; follow the new
+> demultiplexing and PB4 connection rules on current firmware.
+
+## Historical raw-shell receiver and telemetry contract (version 2)
 
 This file specifies the STM32 sender and the interface the independent ESP-IDF receiver should use. Physical module settings and the over-the-air path still need a bench check. Do not reuse a custom Zephyr console service UUID for this peripheral.
 

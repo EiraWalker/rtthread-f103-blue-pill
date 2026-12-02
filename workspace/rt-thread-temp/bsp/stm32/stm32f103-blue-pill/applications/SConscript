@@ -5,6 +5,18 @@ cwd = GetCurrentDir()
 src = Glob('*.c') + Glob('drivers/*.c') + Glob('environment/*.c') + Glob('commands/*.c')
 CPPPATH = [cwd]
 
+if GetDepend('BSP_USING_DX32_PM1AT'):
+    src += Glob('ble_auth/*.c')
+    src += ['ble_auth/vendor/source/utils.c',
+            'ble_auth/vendor/sweet-b/src/sb_hmac_sha256.c',
+            'ble_auth/vendor/sweet-b/src/sb_sha256.c']
+    CPPPATH += [os.path.join(cwd, 'ble_auth', 'vendor', 'include'),
+                os.path.join(cwd, 'ble_auth', 'vendor', 'sweet-b', 'include')]
+    # Link the HAL primitives, without adding a general-purpose FAL partition.
+    if not GetDepend('BSP_USING_ON_CHIP_FLASH'):
+        hal = '../packages/stm32f1_hal_driver-latest/Src/'
+        src += Glob(hal + 'stm32f1xx_hal_flash.c') + Glob(hal + 'stm32f1xx_hal_flash_ex.c')
+
 if GetDepend(['PKG_USING_RTDUINO']) and not GetDepend(['RTDUINO_NO_SETUP_LOOP']):
     src += ['arduino_main.cpp']
 

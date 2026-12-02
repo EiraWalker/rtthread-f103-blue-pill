@@ -5,11 +5,14 @@
 /* Program Entry, set to mark it as "used" and avoid gc */
 MEMORY
 {
-    ROM (rx) : ORIGIN = 0x08000000, LENGTH = DEFINED(__bluepill_flash_128k) ? 128k : 64k
+    ROM (rx) : ORIGIN = 0x08000000, LENGTH = DEFINED(__bluepill_flash_128k) ? 124k : 64k
     RAM (rw) : ORIGIN = 0x20000000, LENGTH =  20k /* 20K sram */
 }
 ENTRY(Reset_Handler)
 _system_stack_size = 0x400;
+/* Raw Flash journal, intentionally outside every linked load segment. */
+__bluepill_psk_start = DEFINED(__bluepill_flash_128k) ? 0x0801F000 : 0;
+__bluepill_psk_end   = DEFINED(__bluepill_flash_128k) ? 0x08020000 : 0;
 
 SECTIONS
 {

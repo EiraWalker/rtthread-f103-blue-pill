@@ -21,7 +21,7 @@ static void publish_on_update(void *argument)
 
         if (rt_mutex_take(&state_lock, RT_WAITING_FOREVER) != RT_EOK)
             break;
-        if (enabled && env_service_get_latest(&snapshot) == RT_EOK &&
+        if (enabled && bluepill_dx32_link(RT_NULL) && env_service_get_latest(&snapshot) == RT_EOK &&
             (!seen_snapshot || seen_sequence != snapshot.sequence))
         {
             seen_snapshot = RT_TRUE;

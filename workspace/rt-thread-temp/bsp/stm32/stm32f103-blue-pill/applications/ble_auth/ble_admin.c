@@ -1,0 +1,114 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include <rtthread.h>
+#include <finsh.h>
+#include "auth_protocol.h"
+#include "local_console.h"
+#include "secure_transport.h"
+
+static int hex_nibble(int c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+static int read_key(void)
+{
+    uint8_t key[32] = {0};
+    unsigned int count = 0;
+    bool valid = true;
+    const rt_tick_t started = rt_tick_get();
+    int result = -RT_EINVAL;
+    int delimiter = -1;
+
+    bp_secure_local_input(true);
+    rt_kprintf("ble: enter 64 hex digits, then Enter (hidden); Ctrl+C cancels\n");
+    while ((rt_tick_t)(rt_tick_get() - started) < rt_tick_from_millisecond(60000))
+    {
+        int c = bp_console_secret_byte();
+        int nibble;
+        if (c == -2 || c == 3)
+            break;
+        if (c < 0)
+        {
+            rt_thread_mdelay(1);
+            continue;
+        }
+        if (c == '\r' || c == '\n')
+        {
+            delimiter = c;
+            if (valid && count == 64 && bp_console_is_local())
+                result = bp_secure_set_key(key);
+            break;
+        }
+        nibble = hex_nibble(c);
+        if (nibble < 0 || count >= 64)
+            valid = false;
+        else
+        {
+            key[count / 2] |= (uint8_t)(nibble << (count % 2 ? 0 : 4));
+            ++count;
+        }
+    }
+    bp_auth_wipe(key, sizeof(key));
+    bp_console_secret_end(delimiter);
+    bp_secure_local_input(false);
+    if (delimiter < 0)
+        rt_kprintf("ble: hidden input canceled; press Enter on the original console to resync\n");
+    return result;
+}
+
+static int ble(int argc, char **argv)
+{
+    bool configured, enabled;
+    const char *state;
+    int result = -RT_EINVAL;
+
+    if (argc == 3 && rt_strcmp(argv[1], "auth") == 0 && rt_strcmp(argv[2], "status") == 0)
+    {
+        bp_secure_status(&configured, &enabled, &state);
+        rt_kprintf("ble: MSH %s; auth %s\n", enabled ? "enabled" : "disabled", state);
+        return RT_EOK;
+    }
+    if (argc == 2 && rt_strcmp(argv[1], "disconnect") == 0)
+    {
+        rt_kprintf("ble: session closed\n");
+        bp_secure_revoke();
+        return RT_EOK;
+    }
+    if (!bp_console_is_local())
+    {
+        rt_kprintf("ble: key and MSH settings require local USB/UART\n");
+        return -RT_EPERM;
+    }
+    if (argc == 3 && rt_strcmp(argv[1], "key") == 0)
+    {
+        if (rt_strcmp(argv[2], "status") == 0)
+        {
+            bp_secure_status(&configured, &enabled, &state);
+            rt_kprintf("ble: key %s\n", configured ? "configured" : "not configured");
+            return RT_EOK;
+        }
+        if (rt_strcmp(argv[2], "set") == 0)
+            result = read_key();
+        else if (rt_strcmp(argv[2], "erase") == 0)
+            result = bp_secure_erase_key();
+    }
+    else if (argc == 3 && rt_strcmp(argv[1], "msh") == 0)
+    {
+        if (rt_strcmp(argv[2], "enable") == 0)
+            result = bp_secure_set_enabled(true);
+        else if (rt_strcmp(argv[2], "disable") == 0)
+            result = bp_secure_set_enabled(false);
+    }
+    if (result == RT_EOK)
+        rt_kprintf("ble: configuration saved\n");
+    else
+        rt_kprintf("ble: rejected; use key set|erase|status, msh enable|disable, auth status or disconnect\n");
+    return result;
+}
+MSH_CMD_EXPORT(ble, Manage authenticated BLE MSH);

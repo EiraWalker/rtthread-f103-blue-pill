@@ -1,6 +1,7 @@
 // Simulation only: STM32F103 GPIOB register path with pull-ups at PB6/PB7.
 using Antmicro.Renode.Peripherals.Bus;
 using Antmicro.Renode.Peripherals.Miscellaneous;
+using Antmicro.Renode.Core;
 
 namespace Antmicro.Renode.Peripherals.GPIOPort
 {
@@ -16,10 +17,13 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
         {
             lowConfig = highConfig = 0x44444444;
             output = 0;
+            BleLink.Unset();
             sensor.SetScenario("ready");
         }
 
         public void SetScenario(string name) => sensor.SetScenario(name);
+        public void SetBleLink(bool connected) => BleLink.Set(connected);
+        public GPIO BleLink { get; } = new GPIO();
         public void SetScenarioNumber(uint number) => sensor.SetScenarioNumber(number);
         public void ClearObservations() => sensor.ClearObservations();
         public uint ScenarioNumber => sensor.ScenarioNumber;
@@ -49,7 +53,7 @@ namespace Antmicro.Renode.Peripherals.GPIOPort
             {
                 case 0x00: return lowConfig;
                 case 0x04: return highConfig;
-                case 0x08: return (output & ~0xc0u) | (Clock ? 0x40u : 0) | (Data ? 0x80u : 0);
+                case 0x08: return (output & ~0xd0u) | (BleLink.IsSet ? 0x10u : 0) | (Clock ? 0x40u : 0) | (Data ? 0x80u : 0);
                 case 0x0c: return output;
                 default: return 0;
             }

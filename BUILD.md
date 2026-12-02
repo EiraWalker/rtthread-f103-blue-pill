@@ -38,6 +38,22 @@ try {
 
 The first SCons command generates `rtconfig.h` from the checked-in BSP `.config` and Kconfig files; do not edit the generated header directly. The build creates `rt-thread.elf` and `rtthread.bin` in the BSP. To test your rebuilt image without replacing the frozen candidate, pass that ELF with `--elf` to `tests/renode-air/run.py`. The console diagnostics embed a source path, so a different checkout location can change even the BIN. A successful build or Renode PASS is not a flash authorization.
 
+### Optional DX32-PM1AT authenticated MSH build
+
+Use a separate checkout so this opt-in build does not replace the normal 64 KiB image. Set up the same dependencies and environment as above. In the BSP directory:
+
+```powershell
+$python = "$workspace\.venv\Scripts\python.exe"
+$cfg = Get-Content .config | Where-Object { $_ -notmatch '^(# )?CONFIG_BSP_USING_DX32_PM1AT(=| is not set)' }
+(@($cfg) + 'CONFIG_BSP_USING_DX32_PM1AT=y') | Set-Content -Encoding ascii .config
+& $python -m SCons --pyconfig-silent
+if ($LASTEXITCODE -ne 0) { throw 'BLE firmware configuration failed' }
+& $python -m SCons -j 8 bluepill_flash_kib=128
+if ($LASTEXITCODE -ne 0) { throw 'BLE firmware build failed' }
+```
+
+The BLE image requires a board with independently verified writable 128 KiB Flash. The linker reserves the last 4 KiB for the credential journal. Do not use mass erase or restore an older journal. See [BLE-AUTH.md](BLE-AUTH.md) for provisioning, the wire contract, and the host and Renode test commands for this image.
+
 ## Provenance and historical resources
 
 | Component | Pin / source |

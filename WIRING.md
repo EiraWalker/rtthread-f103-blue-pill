@@ -1,4 +1,4 @@
-# Blue Pill 接线：ST-LINK、AHT20、SC8
+# Blue Pill 接线：ST-LINK、AHT20、SC8、DX32-PM1AT
 
 本页适用于 `air` 固件及此前分开的 `aht20`／`sc8` 版本；RT-Thread 设备框架迁移不改变接线。请按模块和转接器的**引脚标签**接线，不按插头方向或线色猜测。断电接线，确认所有设备共地，只选一个来源给 Blue Pill 供电。
 
@@ -38,6 +38,17 @@ I²C 7 位地址 `0x38`。SCL 和 SDA 应上拉到 3.3 V；先检查模块是否
 | 其余引脚 | 不接 | 本项目不使用 |
 
 UART 是 **3.3 V TTL**（不是 5 V 逻辑或 RS-232），`9600 8N1`。首次主动查询会停止 SC8 的自动串口输出，重新给传感器上电才恢复。新版固件的后台服务启动约 5 秒后即会发出首次查询，不需要先运行 MSH 命令。`air` 和 `air sensor` 仍可主动查询；`air watch` 只显示后台快照。SC8 的 5 V 供电不是 UART 信号电压。
+
+## DX32-PM1AT → Blue Pill（可选，USART3）
+
+| DX32-PM1AT | Blue Pill | 方向 |
+|---|---|---|
+| UART RX | PB10 / USART3_TX | MCU → 模块 |
+| UART TX | PB11 / USART3_RX | 模块 → MCU |
+| 第 4 脚 `PB4`，连接状态输出 | PB4，带下拉的输入 | 模块 → MCU |
+| GND | GND | 共地 |
+
+两个 `PB4` 分属模块和 MCU。接状态线之前，先在可信本地 AT 环境配置模块 `AT+LED=2` 并确认返回 `OK`；按 V1.1 手册 §10.3，断线为低、连接为高。Blue Pill 固件不会替你修改模块 AT 配置。保持透明 UART，不让模块向数据通道插入文本状态通知。供电和电平按手上的模块或载板规格核对。详见 [BLE MSH 配置与验收](BLE-AUTH.md)。
 
 ## MSH 控制台与验收
 

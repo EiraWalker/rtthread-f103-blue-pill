@@ -1,5 +1,8 @@
 # Renode: periodic air telemetry and DX32 shell
 
+> Historical gate for `58a6530` and earlier raw-shell firmware. For the
+> authenticated firmware, use `tests/ble-auth/run.py`; see `BLE-AUTH.md`.
+
 Run the exact uninstrumented BLE-enabled Standard RT-Thread ELF with Renode 1.17.1. Supply the ELF's SHA-256 and a new evidence directory:
 
 ```sh
