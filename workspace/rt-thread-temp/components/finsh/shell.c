@@ -585,11 +585,17 @@ static void finsh_thread_entry(void *parameter)
     {
         ch = (int)finsh_getchar();
 #if defined(RT_USING_NANO_CONSOLE_RX_RESET) || defined(FINSH_USING_CONSOLE_HOOK)
-        if (rt_hw_console_take_rx_reset())
+        int reset = rt_hw_console_take_rx_reset();
+        if (reset)
         {
             finsh_shell_reset_line(shell);
             shell->stat = WAIT_NORMAL;
 #ifdef FINSH_USING_HISTORY
+            if (reset == FINSH_CONSOLE_RESET_HISTORY)
+            {
+                rt_memset(shell->cmd_history, 0, sizeof(shell->cmd_history));
+                shell->history_count = 0;
+            }
             shell->current_history = shell->history_count;
 #endif
             rt_kprintf("\n%s", FINSH_PROMPT);

@@ -12,6 +12,9 @@ CubeMX_Config/Src/stm32f1xx_hal_msp.c
 if GetDepend('BSP_ST_USB_CDC'):
     src += ['console.c']
 
+if GetDepend('BSP_USING_DX32_PM1AT'):
+    src += ['dx32_ble.c']
+
 path =  [cwd]
 path += [cwd + '/CubeMX_Config/Inc']
 

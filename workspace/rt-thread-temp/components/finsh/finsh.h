@@ -12,6 +12,9 @@
 
 #include <rtdef.h>
 
+/* Optional BSP console hook can request isolation across trust boundaries. */
+#define FINSH_CONSOLE_RESET_HISTORY 2
+
 #ifdef _MSC_VER
 #pragma section("FSymTab$f",read)
 #endif /* _MSC_VER */

@@ -479,7 +479,10 @@ void HAL_UART_MspInit(UART_HandleTypeDef* huart)
     HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* USER CODE BEGIN USART3_MspInit 1 */
-
+#ifdef BSP_USING_DX32_PM1AT
+    GPIO_InitStruct.Pull = GPIO_PULLUP; /* UART idle if the module is absent. */
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+#endif
   /* USER CODE END USART3_MspInit 1 */
   }
 

@@ -5,7 +5,7 @@
 /* Program Entry, set to mark it as "used" and avoid gc */
 MEMORY
 {
-    ROM (rx) : ORIGIN = 0x08000000, LENGTH = 64k /* STM32F103C8 nominal flash */
+    ROM (rx) : ORIGIN = 0x08000000, LENGTH = DEFINED(__bluepill_flash_128k) ? 128k : 64k
     RAM (rw) : ORIGIN = 0x20000000, LENGTH =  20k /* 20K sram */
 }
 ENTRY(Reset_Handler)

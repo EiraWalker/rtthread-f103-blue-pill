@@ -84,4 +84,13 @@ linker_script = {'gcc': 'link.lds', 'armcc': 'link.sct',
 if linker_script:
     env.Depends(TARGET, os.path.join('board', 'linker_scripts', linker_script))
 
+# 64 KiB remains the default even if the BLE transport is configured.
+# Only select 128 KiB on a separately verified 128 KiB Blue Pill.
+flash_kib = ARGUMENTS.get('bluepill_flash_kib', '64')
+if flash_kib != '64':
+    if flash_kib != '128' or rtconfig.PLATFORM != 'gcc' or not GetDepend('BSP_USING_DX32_PM1AT'):
+        print('bluepill_flash_kib=128 requires GCC and BSP_USING_DX32_PM1AT')
+        Exit(1)
+    env.Prepend(LINKFLAGS='-Wl,--defsym=__bluepill_flash_128k=1 ')
+
 DoBuilding(TARGET, objs)

@@ -287,6 +287,13 @@ endmenu
 
 menu "Board extended module Drivers"
 
+    config BSP_USING_DX32_PM1AT
+        bool "Enable DX32-PM1AT BLE transparent UART"
+        depends on BSP_ST_USB_CDC && BSP_USING_UART && RT_USING_SERIAL_V1 && RT_USING_MSH
+        select BSP_USING_UART3
+        select FINSH_USING_FIXED_CONSOLE
+        default n
+
 endmenu
 
 

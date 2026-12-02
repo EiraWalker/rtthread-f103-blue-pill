@@ -61,7 +61,7 @@ static long version(void)
 }
 MSH_CMD_EXPORT(version, show RT-Thread version information);
 
-#if defined(RT_USING_DEVICE) && defined(RT_USING_CONSOLE)
+#if defined(RT_USING_DEVICE) && defined(RT_USING_CONSOLE) && !defined(FINSH_USING_FIXED_CONSOLE)
 #if !defined(RT_USING_POSIX) && defined(RT_USING_POSIX_STDIO)
 #include <posix/stdio.h>
 #endif
@@ -114,7 +114,7 @@ _help:
     return -RT_ERROR;
 }
 MSH_CMD_EXPORT(console, console setting);
-#endif /* RT_USING_DEVICE && RT_USING_CONSOLE */
+#endif /* Dynamic console routing */
 
 rt_inline void object_split(int len)
 {

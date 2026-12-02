@@ -19,6 +19,7 @@ enum
 int bluepill_st_cdc_console_poll(void);
 /* Long-running shell commands may yield without consuming FinSH's RX reset. */
 bool bluepill_st_cdc_handoff_pending(void);
+int bluepill_st_cdc_take_rx_reset(void);
 int rt_hw_console_take_rx_reset(void);
 void bluepill_st_uart_discard_rx(void);
 bool bluepill_st_cdc_console_output(const char *str);

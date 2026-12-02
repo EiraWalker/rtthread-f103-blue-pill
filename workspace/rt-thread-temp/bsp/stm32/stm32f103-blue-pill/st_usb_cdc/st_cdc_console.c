@@ -201,7 +201,7 @@ bool bluepill_st_cdc_handoff_pending(void)
     return pending;
 }
 
-int rt_hw_console_take_rx_reset(void)
+int bluepill_st_cdc_take_rx_reset(void)
 {
     rt_base_t key = rt_hw_interrupt_disable();
     bool pending = handoff;
@@ -211,6 +211,13 @@ int rt_hw_console_take_rx_reset(void)
     rt_hw_interrupt_enable(key);
     return pending;
 }
+
+#ifndef BSP_USING_DX32_PM1AT
+int rt_hw_console_take_rx_reset(void)
+{
+    return bluepill_st_cdc_take_rx_reset();
+}
+#endif
 
 bool bluepill_st_cdc_console_output(const char *str)
 {

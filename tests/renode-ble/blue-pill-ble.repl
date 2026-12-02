@@ -1,0 +1,7 @@
+using "../renode-sc8/blue-pill-sc8.repl"
+
+// DX32 serial seam: stock STM32 USART3 with its real RXNE IRQ path.
+// The host test sends peer bytes here; no BLE radio or module is emulated.
+usart3: UART.STM32_UART @ sysbus <0x40004800, +0x100>
+    frequency: 36000000
+    -> nvic@39

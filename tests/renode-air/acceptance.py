@@ -248,7 +248,7 @@ def verify_standard_boot(sc8, out, usart2, gpio):
                 aht20_bus=verify_aht_bus(sc8.fail, 'boot', gpio['boot'], ()))
 
 
-def check_monitor(sc8, out, padding):
+def check_monitor(sc8, out, padding, *, ble_uart=False):
     monitor = (out / 'monitor.log').read_text(encoding='utf-8', errors='replace')
     sc8.fail('0x00534338' in monitor, 'SC8 peer MMIO preflight missing')
     loading, marker, running = monitor.partition('0x00534338')
@@ -259,10 +259,11 @@ def check_monitor(sc8, out, padding):
         warning = rf'^\[[^\n]+?\] \[WARNING\] sysbus: Tried to access bytes at non-existing peripheral in range {re.escape(area)}\.$\n?'
         loading = re.sub(warning, '', loading, count=1, flags=re.M | re.I)
     # Stock STM32_UART reports ignored bits when the official HAL clears TC
-    # by writing ~TC to SR. Match only this hard-coded write on USART1/2;
-    # preserve other warnings and still verify real RX IRQs and line settings.
+    # by writing ~TC to SR. Match only this hard-coded write on configured
+    # modeled UARTs; preserve all other MMIO warnings.
     timestamp = r'\[\d{2}:\d{2}:\d{2}\.\d{4}\]'
-    tc_clear = (timestamp + r' \[WARNING\] usart[12]: Unhandled write to offset 0x0\. '
+    uart_ports = '[123]' if ble_uart else '[12]'
+    tc_clear = (timestamp + rf' \[WARNING\] usart{uart_ports}: Unhandled write to offset 0x0\. '
                 r'Unhandled bits: \[0-2, 8-31\] when writing value 0xFFFFFFBF\. '
                 r'Tags: PE \(0x1\), FE \(0x1\), NF \(0x1\), LBD \(0x1\), CTS \(0x1\), '
                 r'RESERVED \(0x3FFFFF\)\.(?: \(\d+\))?\n')

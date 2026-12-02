@@ -5,6 +5,7 @@
 !/.gitattributes
 !/README.md
 !/WIRING.md
+!/BLE-INTEROP.md
 !/BUILD.md
 !/LICENSE-ST-SLA0044.txt
 !/requirements-build.txt

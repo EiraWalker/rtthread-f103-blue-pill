@@ -6,6 +6,9 @@
 #include "drivers/sc8.h"
 #include "environment/env_classify.h"
 #include "environment/env_service.h"
+#ifdef BSP_USING_DX32_PM1AT
+#include "dx32_ble.h"
+#endif
 
 #define AIR_WATCH_INTERVAL_MS 5000
 #define CTRL_C 3
@@ -259,12 +262,19 @@ static void print_classification(void)
 
 static void print_help(void)
 {
-    rt_kprintf("Usage: air [sensor | classify | watch | help]\n");
+    rt_kprintf("Usage: air [sensor | classify | watch | help"
+#ifdef BSP_USING_DX32_PM1AT
+               " | send"
+#endif
+               "]\n");
     rt_kprintf("  air           Show the indoor environment dashboard once\n");
     rt_kprintf("  air sensor    Show the sensor readings table without ratings\n");
     rt_kprintf("  air classify  Show rating thresholds without reading sensors\n");
     rt_kprintf("  air watch     Sample every 5 seconds (elapsed); Ctrl+C to stop\n");
     rt_kprintf("  air help      Show this help\n");
+#ifdef BSP_USING_DX32_PM1AT
+    rt_kprintf("  air send      Send one fresh @AIR record over uart3\n");
+#endif
 }
 
 static void watch(void)
@@ -289,7 +299,10 @@ static void watch(void)
         /* Each read is bounded. Poll between samples, without a second shell reader. */
         do
         {
-#if defined(BSP_ST_USB_CDC) || defined(BSP_NANO_ST_USB_CDC)
+#if defined(BSP_USING_DX32_PM1AT)
+            if (bluepill_dx32_poll_handoff())
+                return;
+#elif defined(BSP_ST_USB_CDC) || defined(BSP_NANO_ST_USB_CDC)
             /* FinSH owns the RX reset; let it resume after a transport change. */
             if (bluepill_st_cdc_handoff_pending())
                 return;
@@ -300,8 +313,51 @@ static void watch(void)
                 return;
             }
         } while ((rt_tick_t)(rt_tick_get() - started) < interval);
+#ifdef BSP_USING_DX32_PM1AT
+        /* The last getchar may have set a handoff exactly at the deadline. */
+        if (bluepill_dx32_poll_handoff())
+            return;
+#endif
     }
 }
+
+#ifdef BSP_USING_DX32_PM1AT
+static int send_sample(void)
+{
+    char temp[12] = "null", rh[11] = "null", co2[11] = "null";
+    char record[96]; /* three maximum-width 32-bit numbers and JSON syntax */
+    struct env_sample sample;
+    int size;
+
+    if (!bluepill_dx32_ready())
+    {
+        rt_kprintf("air: uart3 unavailable\n");
+        return -RT_ENOSYS;
+    }
+    sample = env_sample_once();
+    if (sample.aht20_error == RT_NULL)
+    {
+        rt_snprintf(temp, sizeof(temp), "%d", sample.climate.temp_centi);
+        rt_snprintf(rh, sizeof(rh), "%u", sample.climate.rh_centi);
+    }
+    if (sample.sc8_error == RT_NULL)
+        rt_snprintf(co2, sizeof(co2), "%u", sample.co2_ppm);
+    size = rt_snprintf(record, sizeof(record),
+                       "@AIR {\"v\":1,\"temp_centi\":%s,\"rh_centi\":%s,\"co2_ppm\":%s}\n",
+                       temp, rh, co2);
+    if (size <= 0 || size >= (int)sizeof(record))
+        return -RT_EINVAL;
+    if (!bluepill_dx32_msh_can_publish())
+        return -RT_EPERM;
+    if (bluepill_dx32_write_record(record, size) != RT_EOK)
+    {
+        rt_kprintf("air: uart3 write failed\n");
+        return -RT_EIO;
+    }
+    rt_kprintf("air: uart3 write complete (no BLE delivery ACK)\n");
+    return sample.aht20_error || sample.sc8_error ? AIR_PARTIAL_READING : RT_EOK;
+}
+#endif
 
 static int air(int argc, char **argv)
 {
@@ -317,6 +373,10 @@ static int air(int argc, char **argv)
         watch();
     else if (argc == 2 && rt_strcmp(argv[1], "help") == 0)
         print_help();
+#ifdef BSP_USING_DX32_PM1AT
+    else if (argc == 2 && rt_strcmp(argv[1], "send") == 0)
+        return send_sample();
+#endif
     else
     {
         rt_kprintf("air: unknown subcommand\n");

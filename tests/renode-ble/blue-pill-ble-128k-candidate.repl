@@ -1,0 +1,6 @@
+using "blue-pill-ble.repl"
+
+// Opt-in candidate for a board whose full 128 KiB Flash is already verified.
+// SRAM stays 20 KiB. Do not replace the portable STM32F103C8 fixture with this.
+flash:
+    size: 0x20000

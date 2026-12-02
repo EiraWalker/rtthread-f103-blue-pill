@@ -75,7 +75,7 @@ def fail(condition, message):
         raise ValueError(message)
 
 
-def machine(elf, gate, *, log_level=1):
+def machine(elf, gate, *, log_level=1, platform=REPL, flash_kib=64):
     return [
         # Suppress asynchronous machine resume/pause INFO lines that can split
         # the two model evidence reports on the shared console. By default
@@ -83,11 +83,11 @@ def machine(elf, gate, *, log_level=1):
         f'logLevel {log_level}',
         'include ' + ' '.join(base.monitor_path(p) for p in MODELS),
         'mach create "blue-pill-sc8"',
-        'machine LoadPlatformDescription ' + base.monitor_path(REPL),
+        'machine LoadPlatformDescription ' + base.monitor_path(platform),
         *(['machine LoadPlatformDescription ' + base.monitor_path(UNITY_FLASH)] if gate == 'unity' else []),
         'sysbus LoadELF ' + base.monitor_path(elf),
         'sysbus.cpu VectorTableOffset 0x08000000',
-        'sysbus WriteWord 0x1ffff7e0 64',
+        f'sysbus WriteWord 0x1ffff7e0 {flash_kib}',
         # Stock Renode GPIO does not supply STM32F1's floating-input CRL reset value.
         'sysbus WriteDoubleWord 0x40010800 0x44444444',
         'sysbus ReadDoubleWord 0x60000030',

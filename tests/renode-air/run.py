@@ -21,7 +21,7 @@ base = sc8.base
 RELEASE = base.ROOT / 'air' / 'rtthread-blue-pill-air.elf'
 
 
-def flash_padding(elf):
+def flash_padding(elf, *, flash_kib=64):
     """Validate file-backed loads; identify Renode's phantom Flash zero-fill spill."""
     data = elf.read_bytes()
     sc8.fail(len(data) >= 52 and data[:7] == b'\x7fELF\x01\x01\x01', 'Expected a little-endian ELF32 image')
@@ -30,7 +30,9 @@ def flash_padding(elf):
     phentsize, phnum = struct.unpack_from('<HH', data, 42)
     sc8.fail((e_type, machine, phentsize) == (2, 40, 32) and phnum and phoff >= 52
              and phoff + phentsize * phnum <= len(data), 'Invalid ARM executable program headers')
-    flash_start, flash_end = 0x08000000, 0x08010000
+    sc8.fail(flash_kib in (64, 128), f'Unsupported Flash budget: {flash_kib} KiB')
+    flash_start = 0x08000000
+    flash_end = flash_start + flash_kib * 1024
     ram_start, ram_end = 0x20000000, 0x20005000
     padding = []
     ram_tail = None
@@ -50,7 +52,7 @@ def flash_padding(elf):
         if file_size:
             sc8.fail(offset + file_size <= len(data)
                      and flash_start <= physical <= flash_end - file_size,
-                     f'PT_LOAD {slot} has invalid file bytes or exceeds the 64 KiB Flash window')
+                     f'PT_LOAD {slot} has invalid file bytes or exceeds the {flash_kib} KiB Flash window')
             end = physical + file_size
             sc8.fail(all(end <= low or physical >= high for low, high in file_ranges),
                      f'PT_LOAD {slot} overlaps file-backed Flash from another segment')
@@ -69,11 +71,8 @@ def flash_padding(elf):
         if physical + mem_size > flash_end:
             sc8.fail(ram, 'Only a RAM segment can have an ELF zero-fill tail outside modeled Flash')
             end = physical + mem_size - 1
-            # On this tool's mixed .data/.stack PT_LOAD path the loader's
-            # logged padding range omits the final word. A BSS-only segment
-            # reports the full range. Neither may excuse file-backed bytes.
-            if file_size:
-                end -= 4
+            # The load warning spans the whole zero-fill tail, including
+            # the final word of a mixed .data/.stack segment.
             start = max(flash_end, physical)
             if start <= end:
                 padding.append(f'<0x{start:08X}, 0x{end:08X}>')
