@@ -16,6 +16,9 @@
 #include "board.h"
 #include "drv_usart.h"
 #include "drv_config.h"
+#ifdef BSP_USING_DX32_PM1AT
+#include "dx32_ble.h"
+#endif
 
 #ifdef RT_USING_SERIAL
 
@@ -614,7 +617,15 @@ void USART3_IRQHandler(void)
     /* enter interrupt */
     rt_interrupt_enter();
 
+#ifdef BSP_USING_DX32_PM1AT
+    /* Keep Serial V1 RX first; its generic ISR does not own DX32 TX flags. */
+    rt_uint32_t sr = USART3->SR;
+    if ((sr & USART_SR_RXNE) || !(USART3->CR1 & (USART_CR1_TXEIE | USART_CR1_TCIE)))
+        uart_isr(&(uart_obj[UART3_INDEX].serial));
+    bluepill_dx32_after_rx_isr(sr);
+#else
     uart_isr(&(uart_obj[UART3_INDEX].serial));
+#endif
 
     /* leave interrupt */
     rt_interrupt_leave();

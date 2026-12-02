@@ -129,7 +129,7 @@ static void close_ble(void)
 {
     if (ble_owner)
     {
-        bp_secure_revoke();
+        bp_secure_revoke(ble_owner);
         console_rx_reset = FINSH_CONSOLE_RESET_HISTORY;
     }
     ble_owner = 0;
@@ -301,6 +301,11 @@ bool bp_console_is_local(void)
 {
     return in_shell_thread() && !ble_owner && !console_rx_reset &&
            !bluepill_st_cdc_handoff_pending();
+}
+
+uint32_t bp_console_ble_owner(void)
+{
+    return in_shell_thread() ? ble_owner : 0;
 }
 
 int bp_console_secret_byte(void)

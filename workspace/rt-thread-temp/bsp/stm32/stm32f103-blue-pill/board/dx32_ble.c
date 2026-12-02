@@ -16,17 +16,51 @@ static rt_device_t dx32_uart;
 static struct rt_mutex tx_lock;
 static rt_bool_t pin_ready;
 static volatile rt_uint32_t link_epoch;
-/* Owned by tx_lock. A write failure can leave either wire record partial. */
+static void (*transport_wakeup)(void);
+static rt_uint8_t rx_fault;
+/* The owner holds tx_lock for a whole record. IRQ-masked access to the
+ * published job keeps the ISR from retaining a pointer into its stack. */
+struct dx32_tx_job
+{
+    const rt_uint8_t *next;
+    rt_size_t remaining;
+    rt_uint32_t epoch, owner;
+    rt_tick_t start;
+    rt_bool_t (*can_start)(rt_uint32_t);
+    rt_err_t result;
+    rt_uint8_t auth_frame, started, rx_lost;
+};
+static struct dx32_tx_job *tx_job;
+static struct rt_completion tx_done;
+/* A write failure can leave either wire record partial. */
 static rt_bool_t tx_fault;
 static rt_uint32_t tx_fault_epoch;
 
 /* DX32 pad 4, configured as AT+LED=2, is wired to MCU PB4. */
 #define DX32_LINK_PIN GET_PIN(B, 4)
+#define DX32_RX_WAKE_WATERMARK 16u
+#define DX32_TX_IRQS (USART_CR1_TXEIE | USART_CR1_TCIE)
+#define DX32_RX_ERRORS (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)
+/* 115200 8N1 puts the longest caller's record (<128 bytes) under 12 ms.
+ * Allow IRQ latency and tick rounding, but never poll or wait indefinitely. */
+#define DX32_TX_WAIT_TICKS ((40 * RT_TICK_PER_SECOND + 999) / 1000)
 
 static void link_edge(void *unused)
 {
     RT_UNUSED(unused);
     ++link_epoch;
+    if (transport_wakeup)
+        transport_wakeup();
+}
+
+static rt_err_t rx_indicate(rt_device_t dev, rt_size_t size)
+{
+    RT_UNUSED(dev);
+    /* V1 reports the FIFO level, not the number of new bytes. The timed
+     * fallback handles short inputs and capacity loss without an IRQ hint. */
+    if (size == DX32_RX_WAKE_WATERMARK && transport_wakeup)
+        transport_wakeup();
+    return RT_EOK;
 }
 
 static int dx32_init(void)
@@ -73,13 +107,28 @@ rt_bool_t bluepill_dx32_ready(void)
     return dx32_uart != RT_NULL;
 }
 
+void bluepill_dx32_set_wakeup(void (*notify)(void))
+{
+    rt_base_t flags = rt_hw_interrupt_disable();
+
+    transport_wakeup = notify;
+    if (dx32_uart != RT_NULL)
+        (void)rt_device_set_rx_indicate(dx32_uart, rx_indicate);
+    rt_hw_interrupt_enable(flags);
+}
+
+static rt_bool_t link_level(void)
+{
+    /* An accidental `pin mode`/`pin write` must not turn the absent radio
+     * into a permanently connected signal by driving PB4 or its pull-up. */
+    return pin_ready && ((GPIOB->CRL >> 16) & 15U) == 8U &&
+           !(GPIOB->ODR & GPIO_PIN_4) && rt_pin_read(DX32_LINK_PIN) == PIN_HIGH;
+}
+
 rt_bool_t bluepill_dx32_link(rt_uint32_t *epoch)
 {
     rt_base_t flags = rt_hw_interrupt_disable();
-    /* An accidental `pin mode`/`pin write` must not turn the absent radio
-     * into a permanently connected signal by driving PB4 or its pull-up. */
-    rt_bool_t connected = pin_ready && ((GPIOB->CRL >> 16) & 15U) == 8U &&
-                          !(GPIOB->ODR & GPIO_PIN_4) && rt_pin_read(DX32_LINK_PIN) == PIN_HIGH;
+    rt_bool_t connected = link_level();
 
     if (epoch != RT_NULL)
         *epoch = link_epoch;
@@ -98,7 +147,7 @@ rt_bool_t bluepill_dx32_rx_full(void)
     fifo = serial->serial_rx;
     /* The pinned Serial V1 ISR sets is_full at capacity and leaves it set
      * even after overwrites. A read clears it; rx_indicate can miss full. */
-    return fifo->is_full;
+    return rx_fault || fifo->is_full;
 }
 
 int bluepill_dx32_read_byte(void)
@@ -118,58 +167,164 @@ void bluepill_dx32_discard_rx(void)
         while (rt_device_read(dx32_uart, 0, discarded, sizeof(discarded)) > 0)
         {
         }
+    rx_fault = RT_FALSE;
+}
+
+static rt_bool_t link_edge_unhandled(void)
+{
+    /* USART3 can preempt EXTI4, including between HAL clearing PR and
+     * link_edge advancing the epoch. A coalesced down/up also leaves PR set. */
+    return NVIC_GetActive(EXTI4_IRQn) || (EXTI->PR & GPIO_PIN_4);
+}
+
+static rt_bool_t tx_epoch_live(rt_uint32_t epoch)
+{
+    return link_epoch == epoch && link_level() && !link_edge_unhandled();
+}
+
+/* Caller masks IRQs. A TX failure or truncation forbids appending data. */
+static void tx_retire(struct dx32_tx_job *job, rt_err_t result, rt_bool_t fault)
+{
+    USART3->CR1 &= ~DX32_TX_IRQS;
+    tx_job = RT_NULL;
+    job->result = result;
+    if (fault)
+    {
+        tx_fault = RT_TRUE;
+        tx_fault_epoch = job->epoch;
+    }
+}
+
+void bluepill_dx32_after_rx_isr(rt_uint32_t entry_sr)
+{
+    rt_base_t flags = rt_hw_interrupt_disable();
+    struct dx32_tx_job *job = tx_job;
+    rt_uint32_t sr = USART3->SR;
+    rt_err_t result = -RT_EIO;
+    rt_bool_t fault = RT_FALSE;
+    rt_bool_t complete;
+
+    if ((sr | entry_sr) & DX32_RX_ERRORS)
+    {
+        /* RX errors mean lost input, not a TX fault. The stock RX path
+         * reads DR for RXNE. If only an error remains, finish the F1
+         * SR/DR clear sequence so ORE can't keep the IRQ asserted. */
+        if ((sr & DX32_RX_ERRORS) && !(sr & USART_SR_RXNE))
+            (void)USART3->DR;
+        if (!rx_fault)
+        {
+            rx_fault = RT_TRUE;
+            if (transport_wakeup)
+                transport_wakeup();
+        }
+    }
+    if (job == RT_NULL)
+        goto out;
+    if (!tx_epoch_live(job->epoch))
+    {
+        fault = job->started;
+        goto finish;
+    }
+    complete = !job->remaining && (sr & USART_SR_TC);
+    if ((USART3->CR1 & (USART_CR1_UE | USART_CR1_TE)) != (USART_CR1_UE | USART_CR1_TE) ||
+        (!complete && rt_tick_get() - job->start >= DX32_TX_WAIT_TICKS))
+    {
+        fault = RT_TRUE;
+        goto finish;
+    }
+    /* If RX arrived after the stock RX pass, let it run again first. */
+    if (sr & USART_SR_RXNE)
+        goto out;
+    if (job->auth_frame && bluepill_dx32_rx_full())
+    {
+        job->rx_lost = RT_TRUE;
+        if (!job->started)
+        {
+            result = -RT_EFULL;
+            goto finish;
+        }
+    }
+    if (complete)
+    {
+        result = job->rx_lost ? -RT_EFULL : RT_EOK;
+        goto finish;
+    }
+    if (!job->remaining || !(sr & USART_SR_TXE))
+        goto out;
+    if (!job->started && job->can_start && !job->can_start(job->owner))
+    {
+        result = -RT_EPERM;
+        goto finish;
+    }
+    /* Leave an RX byte arriving during admission to the stock handler.
+     * The F1 SR read followed by the DR write also clears TC. No IRQ
+     * can change owner/epoch between validation and this DR write. */
+    if (USART3->SR & (USART_SR_RXNE | DX32_RX_ERRORS))
+        goto out;
+    if (link_edge_unhandled())
+    {
+        fault = job->started;
+        goto finish;
+    }
+    USART3->DR = *job->next++;
+    job->started = RT_TRUE;
+    if (!--job->remaining)
+        USART3->CR1 = (USART3->CR1 & ~USART_CR1_TXEIE) | USART_CR1_TCIE;
+    goto out;
+
+finish:
+    tx_retire(job, result, fault);
+    rt_completion_done(&tx_done);
+out:
+    rt_hw_interrupt_enable(flags);
 }
 
 static rt_err_t write_uart(const void *bytes, rt_size_t size, rt_uint32_t expected_epoch,
-                           rt_bool_t auth_frame)
+                           rt_bool_t auth_frame, rt_bool_t (*can_start)(rt_uint32_t), rt_uint32_t owner)
 {
-    const rt_uint8_t *p = bytes;
+    struct dx32_tx_job job =
+    {
+        .next = bytes, .remaining = size, .epoch = expected_epoch, .owner = owner,
+        .can_start = can_start, .auth_frame = auth_frame,
+    };
+    rt_base_t flags;
     rt_err_t result;
-    rt_bool_t rx_lost = RT_FALSE;
 
-    if (p == RT_NULL || !size || !bluepill_dx32_ready())
+    if (!bytes || !size || !bluepill_dx32_ready())
         return -RT_EINVAL;
     result = rt_mutex_take(&tx_lock, RT_WAITING_FOREVER);
     if (result != RT_EOK)
         return result;
-    for (rt_size_t sent = 0; sent < size; ++sent)
-    {
-        rt_base_t flags = rt_hw_interrupt_disable();
-        rt_uint32_t epoch;
-        /* A down/up invalidates queued TX even if the level is high again. */
-        if (!bluepill_dx32_link(&epoch) || epoch != expected_epoch || (tx_fault && tx_fault_epoch == epoch))
-            result = -RT_EIO;
-        else if (auth_frame && bluepill_dx32_rx_full())
-        {
-            rx_lost = RT_TRUE;
-            /* Do not start a record after RX loss. Once the record starts,
-             * finish it on this link so the next telemetry record is aligned. */
-            if (sent == 0)
-                result = -RT_EFULL;
-        }
-        rt_hw_interrupt_enable(flags);
-        if (result != RT_EOK)
-            break;
 
-        /* Do not mask RX IRQs while STM32 polls for TX completion. The byte
-         * already admitted here can finish; the next byte checks again. */
-        if (rt_device_write(dx32_uart, 0, &p[sent], 1) != 1)
-        {
-            tx_fault = RT_TRUE;
-            tx_fault_epoch = expected_epoch;
-            result = -RT_EIO;
-            break;
-        }
+    flags = rt_hw_interrupt_disable();
+    if (!tx_epoch_live(expected_epoch) || (tx_fault && tx_fault_epoch == expected_epoch))
+        job.result = -RT_EIO;
+    else
+    {
+        rt_tick_t elapsed;
+        rt_completion_init(&tx_done);
+        job.start = rt_tick_get();
+        tx_job = &job;
+        USART3->CR1 |= USART_CR1_TXEIE;
+        rt_hw_interrupt_enable(flags);
+
+        elapsed = rt_tick_get() - job.start;
+        if (elapsed < DX32_TX_WAIT_TICKS)
+            (void)rt_completion_wait(&tx_done, DX32_TX_WAIT_TICKS - elapsed);
+
+        flags = rt_hw_interrupt_disable();
+        if (tx_job == &job)
+            tx_retire(&job, -RT_EIO, RT_TRUE);
     }
-    if (result == RT_EOK && rx_lost)
-        result = -RT_EFULL;
+    rt_hw_interrupt_enable(flags);
     rt_mutex_release(&tx_lock);
-    return result;
+    return job.result;
 }
 
-rt_err_t bluepill_dx32_write_frame(const void *bytes, rt_size_t size, rt_uint32_t expected_epoch)
+rt_err_t bluepill_dx32_write_frame(const void *bytes, rt_size_t size, rt_uint32_t expected_epoch,
+                                 rt_bool_t (*can_start)(rt_uint32_t), rt_uint32_t owner)
 {
-    return write_uart(bytes, size, expected_epoch, RT_TRUE);
+    return write_uart(bytes, size, expected_epoch, RT_TRUE, can_start, owner);
 }
 
 rt_err_t bluepill_dx32_write_record(const char *record, rt_size_t size)
@@ -180,5 +335,5 @@ rt_err_t bluepill_dx32_write_record(const char *record, rt_size_t size)
         return -RT_EINVAL;
     if (!bluepill_dx32_link(&epoch))
         return -RT_ENOSYS;
-    return write_uart(record, size, epoch, RT_FALSE);
+    return write_uart(record, size, epoch, RT_FALSE, 0, 0);
 }

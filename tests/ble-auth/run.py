@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 
-from protocol_vectors import frame, mac
+from protocol_vectors import exchange as peer_exchange, frame, mac
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -23,18 +23,9 @@ UID = bytes(range(0x10, 0x1c))
 ECHO_BURST = b'version 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst'
 
 
-def handshake_packet(kind, data):
-    return bytes((0xb7, 1, kind)) + len(data).to_bytes(2, 'big') + data
-
-
 def exchange(boot, serial, nc):
     ns = boot.to_bytes(8, 'big') + serial.to_bytes(8, 'big')
-    transcript = b'BPM1\x01' + UID + nc + ns
-    prk = mac(nc + ns, KEY)
-    c2s, s2c = (mac(prk, transcript + name + b'\x01') for name in (b'c2s', b's2c'))
-    return (handshake_packet(1, nc), handshake_packet(2, UID + ns + mac(KEY, b'server' + transcript)),
-            handshake_packet(3, mac(KEY, b'client' + transcript)),
-            handshake_packet(4, mac(s2c, b'finished' + transcript)), c2s, s2c)
+    return peer_exchange(KEY, UID, nc, ns)
 
 
 def require(condition, reason):
@@ -157,6 +148,10 @@ def main():
     acceptance.check_monitor(sc8, out, padding, ble_uart=True)
     local = lambda phase: (out / (phase + '.uart')).read_bytes()
     ble = lambda phase: (out / (phase + '.ble.uart')).read_bytes()
+    for capture in out.glob('*.uart'):
+        if not capture.name.endswith('.ble.uart'):
+            require(b'assertion failed at function:' not in capture.read_bytes(),
+                    f'RT-Thread assertion in {capture.name}')
     require(base.PROMPT in local('boot'), 'local prompt missing at boot')
     require(b'ble: rejected' in local('legacy-rejected') and not ble('legacy-rejected'),
             'legacy BLE admission was not rejected')

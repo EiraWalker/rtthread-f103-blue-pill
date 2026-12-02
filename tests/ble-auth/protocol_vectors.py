@@ -27,6 +27,19 @@ def frame(kind, seq, payload, key):
     return authenticated + mac(key, authenticated)[:16]
 
 
+def handshake_packet(kind, body):
+    return bytes((0xB7, 1, kind)) + len(body).to_bytes(2, 'big') + body
+
+
+def exchange(key, uid, nc, ns):
+    transcript = b'BPM1\x01' + uid + nc + ns
+    prk = mac(nc + ns, key)
+    c2s, s2c = (mac(prk, transcript + label + b'\x01') for label in (b'c2s', b's2c'))
+    return (handshake_packet(1, nc), handshake_packet(2, uid + ns + mac(key, b'server' + transcript)),
+            handshake_packet(3, mac(key, b'client' + transcript)),
+            handshake_packet(4, mac(s2c, b'finished' + transcript)), c2s, s2c)
+
+
 def vectors():
     key = bytes(range(32))
     uid = bytes(range(0x10, 0x1C))

@@ -12,11 +12,43 @@
 #define FRAME_MS 2000
 #define SESSION_IDLE_MS 300000
 #define RX_CAPACITY 128
+#define TX_CAPACITY 256u
+#define TX_FLUSH_TIMEOUT_MS 3u
+#define TX_FLUSH_TICKS ((RT_TICK_PER_SECOND * TX_FLUSH_TIMEOUT_MS + 999u) / 1000u)
+#define TX_STAMP_SLOTS 4u
+#define TRANSPORT_POLL_MS 2
+
+/* Track the recent byte ranges instead of storing a timestamp per byte. */
+struct tx_stamp
+{
+    rt_tick_t tick;
+    uint32_t first, end;
+};
+
+struct bp_tx_queue
+{
+    uint8_t bytes[TX_CAPACITY];
+    struct tx_stamp stamps[TX_STAMP_SLOTS];
+    uint32_t tail; /* the FIFO belongs to the single published generation */
+    unsigned int count;
+    bool in_flight;
+};
+
+struct tx_deadline
+{
+    rt_tick_t start, limit;
+};
+
+_Static_assert(TX_FLUSH_TICKS > 0 && TX_FLUSH_TICKS <= TX_STAMP_SLOTS,
+               "TX tick slots must cover the aggregation window");
 
 static struct bp_auth auth;
 static struct rt_mutex guard;
+static struct rt_semaphore work, tx_progress;
+static struct bp_tx_queue tx;
 static struct rt_thread worker;
-static _Alignas(RT_ALIGN_SIZE) rt_uint8_t worker_stack[1792];
+/* Leave heap headroom for Serial V1's on-demand SC8 RX allocation. */
+static _Alignas(RT_ALIGN_SIZE) rt_uint8_t worker_stack[1408];
 static uint8_t incoming[BP_AUTH_MAX_FRAME], uid[BP_AUTH_UID_SIZE], rx[RX_CAPACITY];
 static unsigned int used, rx_head, rx_count, failures;
 static uint64_t serial;
@@ -27,6 +59,12 @@ static volatile uint32_t generation;
 static bool connected, hold_until_reconnect;
 static volatile bool ready, published, revoke_requested, local_input;
 
+static void wake_worker(void)
+{
+    /* Binary hint: an already-full semaphore represents pending work. */
+    (void)rt_sem_release(&work);
+}
+
 static void discard_wire(void)
 {
     rt_base_t flags = rt_hw_interrupt_disable();
@@ -34,12 +72,24 @@ static void discard_wire(void)
     rt_hw_interrupt_enable(flags);
 }
 
-/* Caller masks IRQs from this check through any use of the RX queue. */
+/* Caller masks IRQs from this check through any use of the queues. */
 static bool secure_live_locked(void)
 {
     rt_uint32_t current;
     return published && !local_input && !bluepill_dx32_rx_full() &&
            bluepill_dx32_link(&current) && current == epoch;
+}
+
+static bool tx_live_locked(uint32_t owner)
+{
+    return owner && owner == generation && secure_live_locked() &&
+           !bluepill_st_cdc_handoff_pending();
+}
+
+static rt_bool_t tx_can_start(rt_uint32_t owner)
+{
+    /* DX32 calls this under IRQ mask after acquiring its record mutex. */
+    return tx_live_locked(owner);
 }
 
 uint32_t bp_secure_generation(void)
@@ -64,17 +114,29 @@ int bp_secure_read(void)
     return byte;
 }
 
-void bp_secure_revoke(void)
+void bp_secure_revoke(uint32_t owner)
 {
     rt_base_t flags = rt_hw_interrupt_disable();
     rt_uint32_t current;
-    published = false;
-    if (bluepill_dx32_link(&current))
+    bool up = bluepill_dx32_link(&current);
+    bool revoke = ready && (!owner || (published && owner == generation && current == epoch));
+
+    if (revoke)
     {
-        revoked_epoch = current;
-        revoke_requested = true;
+        published = false;
+        tx.count = 0;
+        if (up)
+        {
+            revoked_epoch = current;
+            revoke_requested = true;
+        }
     }
     rt_hw_interrupt_enable(flags);
+    if (revoke)
+    {
+        (void)rt_sem_release(&tx_progress);
+        wake_worker();
+    }
 }
 
 static void clear_session(void)
@@ -82,10 +144,14 @@ static void clear_session(void)
     rt_base_t flags = rt_hw_interrupt_disable();
     published = false;
     rx_count = rx_head = 0;
+    tx.count = 0;
+    tx.in_flight = false;
     rt_hw_interrupt_enable(flags);
+    (void)rt_sem_release(&tx_progress);
     bp_auth_reset(&auth);
     bp_auth_wipe(rx, sizeof(rx));
     bp_auth_wipe(incoming, sizeof(incoming));
+    bp_auth_wipe(tx.bytes, sizeof(tx.bytes));
     used = 0;
 }
 
@@ -127,17 +193,6 @@ static bool enqueue(const uint8_t *p, size_t n)
     return ok;
 }
 
-static bool write_wire_frame(const uint8_t *frame, size_t size)
-{
-    rt_err_t result = bluepill_dx32_write_frame(frame, size, epoch);
-
-    /* A full RX FIFO revokes the session without truncating an outgoing
-     * record on the live link. A physical TX failure requires a new link. */
-    if (result == -RT_EIO)
-        hold_until_reconnect = true;
-    return result == RT_EOK;
-}
-
 static bool handshake(uint8_t type, const uint8_t *body)
 {
     uint8_t key[BP_AUTH_KEY_SIZE];
@@ -145,6 +200,7 @@ static bool handshake(uint8_t type, const uint8_t *body)
     uint8_t ns[BP_AUTH_NONCE_SIZE];
     uint64_t boot;
     unsigned int body_len = 0;
+    rt_err_t result;
     bool ok = false;
 
     _Static_assert(sizeof(ns) == sizeof(boot) + sizeof(serial), "protocol nonce holds two counters");
@@ -169,7 +225,12 @@ static bool handshake(uint8_t type, const uint8_t *body)
     bp_auth_wipe(ns, sizeof(ns));
     output[3] = (uint8_t)(body_len >> 8);
     output[4] = (uint8_t)body_len;
-    if (!ok || !write_wire_frame(output, BP_AUTH_HEADER_SIZE + body_len))
+    if (!ok)
+        return false;
+    result = bluepill_dx32_write_frame(output, BP_AUTH_HEADER_SIZE + body_len, epoch, 0, 0);
+    if (result == -RT_EIO)
+        hold_until_reconnect = true;
+    if (result != RT_EOK)
         return false;
     last_auth = rt_tick_get();
     if (type == BP_AUTH_TYPE_PROOF)
@@ -232,7 +293,8 @@ static bool wire_byte(uint8_t byte, rt_tick_t now)
     return true;
 }
 
-static void poll_wire(void)
+/* True means this RX pass exhausted its budget, not that the FIFO is empty. */
+static bool poll_wire(void)
 {
     rt_uint32_t current;
     bool up = bluepill_dx32_link(&current);
@@ -255,7 +317,7 @@ static void poll_wire(void)
     revoke = revoke_requested && revoked_epoch == epoch;
     revoke_requested = false;
     rt_hw_interrupt_enable(flags);
-    if (revoke)
+    if (revoke || (published && bluepill_st_cdc_handoff_pending()))
     {
         clear_session();
         discard_wire();
@@ -268,21 +330,21 @@ static void poll_wire(void)
         if (used || auth.state == BP_WAIT_CLIENT_PROOF || auth.state == BP_AUTHENTICATED)
             clear_session();
         discard_wire();
-        return;
+        return false;
     }
     if (auth.state == BP_FAILED)
     {
         discard_wire();
         if (elapsed(now, failed_at, failures >= 5 ? 5000 : 1000))
             clear_session();
-        return;
+        return false;
     }
     if ((used && elapsed(now, frame_start, FRAME_MS)) ||
         (auth.state == BP_WAIT_CLIENT_PROOF && elapsed(now, last_auth, HANDSHAKE_MS)) ||
         (auth.state == BP_AUTHENTICATED && elapsed(now, last_auth, SESSION_IDLE_MS)))
     {
         reject();
-        return;
+        return false;
     }
     for (unsigned int i = 0; i < RX_CAPACITY; ++i)
     {
@@ -295,53 +357,244 @@ static void poll_wire(void)
         if (byte == -RT_EFULL)
         {
             reject();
-            break;
+            return false;
         }
         if (byte < 0)
-            break;
+            return false;
         if (!wire_byte((uint8_t)byte, now))
         {
             reject();
-            break;
+            return false;
         }
     }
+    return true;
 }
 
-static void receive_worker(void *unused)
+/* Caller holds the IRQ mask with a nonempty queue. A missing recent
+ * timestamp means the head is already due. Unsigned subtraction wraps. */
+static rt_tick_t tx_delay_locked(rt_tick_t now)
+{
+    uint32_t first = tx.tail - tx.count;
+
+    if (tx.count >= BP_AUTH_MAX_PAYLOAD)
+        return 0;
+    for (unsigned int i = 0; i < TX_STAMP_SLOTS; ++i)
+    {
+        const struct tx_stamp *stamp = &tx.stamps[i];
+        rt_tick_t age = now - stamp->tick;
+
+        if (age < TX_FLUSH_TICKS && first - stamp->first < stamp->end - stamp->first)
+            return TX_FLUSH_TICKS - age;
+    }
+    return 0;
+}
+
+/* Called with guard held; encoding and completion touch the same session
+ * only if its generation is still published after the unlocked UART wait. */
+static rt_tick_t flush_one_tx_frame(void)
+{
+    uint8_t payload[BP_AUTH_MAX_PAYLOAD], frame[BP_AUTH_MAX_FRAME];
+    rt_tick_t wait = rt_tick_from_millisecond(TRANSPORT_POLL_MS);
+    rt_base_t flags = rt_hw_interrupt_disable();
+    uint32_t owner = generation;
+    size_t n = 0;
+
+    if (tx.count && tx_live_locked(owner))
+    {
+        rt_tick_t delay = tx_delay_locked(rt_tick_get());
+
+        if (delay == 0)
+        {
+            uint32_t first = tx.tail - tx.count;
+
+            n = tx.count >= sizeof(payload) ? sizeof(payload) : tx.count;
+            for (size_t i = 0; i < n; ++i)
+                payload[i] = tx.bytes[(first + i) % TX_CAPACITY];
+            tx.count -= n;
+            tx.in_flight = true;
+            wait = 0; /* Loop back through RX before sending another frame. */
+        }
+        else if (delay < wait)
+            wait = delay;
+    }
+    rt_hw_interrupt_enable(flags);
+
+    if (n)
+    {
+        size_t size;
+        rt_err_t result;
+        rt_uint32_t wire_epoch = epoch;
+        rt_uint32_t current;
+        bool same_link, same_session;
+
+        (void)rt_sem_release(&tx_progress);
+        size = bp_auth_encode(&auth, payload, n, frame);
+        if (size)
+        {
+            rt_mutex_release(&guard);
+            result = bluepill_dx32_write_frame(frame, size, wire_epoch, tx_can_start, owner);
+            rt_mutex_take(&guard, RT_WAITING_FOREVER);
+        }
+        else
+            result = -RT_EINVAL;
+
+        flags = rt_hw_interrupt_disable();
+        same_link = bluepill_dx32_link(&current) && current == wire_epoch;
+        same_session = same_link && published && generation == owner;
+        if (!same_session || result == RT_EOK)
+            tx.in_flight = false;
+        rt_hw_interrupt_enable(flags);
+
+        if (same_link && result == -RT_EIO)
+            hold_until_reconnect = true;
+        if (same_session && result == -RT_EPERM)
+        {
+            clear_session();
+            hold_until_reconnect = true;
+        }
+        else if (same_session && result != RT_EOK)
+            reject();
+        (void)rt_sem_release(&tx_progress);
+    }
+    return wait;
+}
+
+static rt_int32_t transport_step(void)
+{
+    rt_tick_t wait;
+
+    rt_mutex_take(&guard, RT_WAITING_FOREVER);
+    wait = poll_wire() ? 0 : flush_one_tx_frame();
+    rt_mutex_release(&guard);
+    return (rt_int32_t)wait;
+}
+
+static void transport_worker(void *unused)
 {
     RT_UNUSED(unused);
     for (;;)
     {
-        rt_mutex_take(&guard, RT_WAITING_FOREVER);
-        poll_wire();
-        rt_mutex_release(&guard);
-        rt_thread_mdelay(2);
+        rt_int32_t wait = transport_step();
+
+        if (wait > 0)
+            (void)rt_sem_take(&work, wait);
     }
+}
+
+static struct tx_deadline make_deadline(int32_t timeout_ms)
+{
+    struct tx_deadline deadline = {rt_tick_get(),
+                                   rt_tick_from_millisecond(timeout_ms > 0 ? timeout_ms : 0)};
+    return deadline;
+}
+
+static rt_tick_t time_remaining(const struct tx_deadline *deadline)
+{
+    rt_tick_t age = rt_tick_get() - deadline->start;
+
+    return age < deadline->limit ? deadline->limit - age : 0;
+}
+
+static void wait_tx_progress(const struct tx_deadline *deadline)
+{
+    rt_tick_t wait = rt_tick_from_millisecond(TRANSPORT_POLL_MS);
+
+    /* Also recheck link/USB if the worker is still in a UART write. */
+    if (deadline)
+    {
+        rt_tick_t remaining = time_remaining(deadline);
+
+        if (remaining < wait)
+            wait = remaining;
+    }
+    if (wait)
+        (void)rt_sem_take(&tx_progress, (rt_int32_t)wait);
+}
+
+static bool enqueue_shell(uint32_t owner, const char *text, const struct tx_deadline *deadline)
+{
+    while (*text)
+    {
+        uint8_t byte = (uint8_t)*text;
+        unsigned int n = byte == '\n' ? 2u : 1u;
+        rt_tick_t now;
+        struct tx_stamp *stamp;
+        rt_base_t flags = rt_hw_interrupt_disable();
+        bool wake;
+
+        if (!tx_live_locked(owner) || (deadline && !time_remaining(deadline)))
+        {
+            rt_hw_interrupt_enable(flags);
+            return false;
+        }
+        if (TX_CAPACITY - tx.count < n)
+        {
+            rt_hw_interrupt_enable(flags);
+            wait_tx_progress(deadline);
+            continue;
+        }
+
+        now = rt_tick_get();
+        stamp = &tx.stamps[now % TX_STAMP_SLOTS];
+        if (!tx.count)
+            rt_memset(tx.stamps, 0, sizeof(tx.stamps));
+        if (stamp->tick != now || stamp->end != tx.tail)
+        {
+            stamp->tick = now;
+            stamp->first = tx.tail;
+        }
+        /* Reserve both bytes before writing either half of a converted LF. */
+        if (n == 2)
+            tx.bytes[tx.tail++ % TX_CAPACITY] = '\r';
+        tx.bytes[tx.tail++ % TX_CAPACITY] = byte;
+        stamp->end = tx.tail;
+        wake = !tx.count || (tx.count < BP_AUTH_MAX_PAYLOAD && tx.count + n >= BP_AUTH_MAX_PAYLOAD);
+        tx.count += n;
+        rt_hw_interrupt_enable(flags);
+        ++text;
+        if (wake)
+            wake_worker();
+    }
+    return true;
 }
 
 void bp_secure_write_shell(uint32_t owner, const char *text)
 {
-    uint8_t payload[BP_AUTH_MAX_PAYLOAD], frame[BP_AUTH_MAX_FRAME];
+    (void)enqueue_shell(owner, text, RT_NULL);
+}
 
-    if (!owner || bp_secure_generation() != owner || rt_mutex_take(&guard, RT_WAITING_FOREVER) != RT_EOK)
-        return;
-    while (*text && bp_secure_generation() == owner && !bluepill_st_cdc_handoff_pending())
+static bool flush_shell(uint32_t owner, const struct tx_deadline *deadline)
+{
+    for (;;)
     {
-        size_t n = 0, size;
-        while (*text && n < sizeof(payload) - 1)
-        {
-            if (*text == '\n')
-                payload[n++] = '\r';
-            payload[n++] = (uint8_t)*text++;
-        }
-        size = bp_auth_encode(&auth, payload, n, frame);
-        if (!size || !write_wire_frame(frame, size))
-        {
-            reject();
-            break;
-        }
+        rt_base_t flags = rt_hw_interrupt_disable();
+        bool live = tx_live_locked(owner);
+        bool drained = !tx.count && !tx.in_flight;
+
+        rt_hw_interrupt_enable(flags);
+        if (!live || drained || !time_remaining(deadline))
+            return live && drained;
+        wait_tx_progress(deadline);
     }
-    rt_mutex_release(&guard);
+}
+
+bool bp_secure_flush(uint32_t owner, int32_t timeout_ms)
+{
+    const struct tx_deadline deadline = make_deadline(timeout_ms);
+
+    return flush_shell(owner, &deadline);
+}
+
+void bp_secure_close(uint32_t owner, const char *text, int32_t timeout_ms)
+{
+    const struct tx_deadline deadline = make_deadline(timeout_ms);
+
+    /* A stale remote close must never become an unconditional local revoke. */
+    if (!owner)
+        return;
+    if (enqueue_shell(owner, text, &deadline))
+        (void)flush_shell(owner, &deadline);
+    bp_secure_revoke(owner);
 }
 
 static int change_config(const uint8_t *key, int action)
@@ -358,6 +611,7 @@ static int change_config(const uint8_t *key, int action)
     else
         result = bp_store_set_enabled(action == 3);
     rt_mutex_release(&guard);
+    wake_worker();
     return result;
 }
 
@@ -370,6 +624,8 @@ void bp_secure_local_input(bool active)
     rt_base_t flags = rt_hw_interrupt_disable();
     local_input = active;
     rt_hw_interrupt_enable(flags);
+    if (ready)
+        wake_worker();
 }
 
 void bp_secure_status(bool *configured, bool *enabled, const char **state)
@@ -385,6 +641,19 @@ void bp_secure_status(bool *configured, bool *enabled, const char **state)
     rt_mutex_release(&guard);
 }
 
+static rt_err_t init_hint(struct rt_semaphore *hint, const char *name)
+{
+    rt_err_t result = rt_sem_init(hint, name, 0, RT_IPC_FLAG_PRIO);
+
+    if (result == RT_EOK)
+    {
+        result = rt_sem_control(hint, RT_IPC_CMD_SET_VLIMIT, (void *)(rt_uintptr_t)1);
+        if (result != RT_EOK)
+            rt_sem_detach(hint);
+    }
+    return result;
+}
+
 static int secure_init(void)
 {
     const uint32_t words[] = {HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2()};
@@ -397,12 +666,33 @@ static int secure_init(void)
     error = rt_mutex_init(&guard, "bleauth", RT_IPC_FLAG_PRIO);
     if (error != RT_EOK)
         return error;
+    error = init_hint(&work, "blework");
+    if (error != RT_EOK)
+        goto detach_guard;
+    error = init_hint(&tx_progress, "bletx");
+    if (error != RT_EOK)
+        goto detach_work;
     bp_auth_reset(&auth);
-    error = rt_thread_init(&worker, "bleauth", receive_worker, RT_NULL, worker_stack,
+    error = rt_thread_init(&worker, "bleauth", transport_worker, RT_NULL, worker_stack,
                            sizeof(worker_stack), RT_MAIN_THREAD_PRIORITY + 3, 5);
-    if (error == RT_EOK)
-        error = rt_thread_startup(&worker);
-    ready = error == RT_EOK;
+    if (error != RT_EOK)
+        goto detach_progress;
+    error = rt_thread_startup(&worker);
+    if (error != RT_EOK)
+    {
+        rt_thread_detach(&worker);
+        goto detach_progress;
+    }
+    ready = true;
+    bluepill_dx32_set_wakeup(wake_worker);
+    return RT_EOK;
+
+detach_progress:
+    rt_sem_detach(&tx_progress);
+detach_work:
+    rt_sem_detach(&work);
+detach_guard:
+    rt_mutex_detach(&guard);
     return error;
 }
 INIT_APP_EXPORT(secure_init);

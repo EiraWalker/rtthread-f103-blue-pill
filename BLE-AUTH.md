@@ -71,7 +71,7 @@ Handshake completion deadline: 5 seconds; individual frames: 2 seconds. Authenti
 |---|---|
 | `applications/ble_auth/auth_protocol.*`, `vendor/` | Transcript, HKDF and directional frame codec; unmodified Sweet B HMAC-SHA-256 and TinyCrypt constant-time comparison |
 | `applications/ble_auth/key_store.*`, `key_store_stm32.c` | Committed Flash snapshots, persistent enable/key, monotonic counter journal, halfword HAL backend |
-| `applications/ble_auth/secure_transport.*` | Frame assembly, deadlines, failure cooldown, generation-bound verified RX and authenticated TX |
+| `applications/ble_auth/secure_transport.*` | Frame assembly, deadlines, failure cooldown, generation-bound verified RX and aggregated TX in `bleauth` |
 | `applications/ble_auth/ble_admin.c`, `local_console.h`, `board/console.c` | Local-only provisioning, hidden input, native editor reset and routing |
 | `board/dx32_ble.*`, `applications/environment/telemetry_service.c` | PIN edge tracking, serialized raw UART3, telemetry link gating without MSH dependency |
 | `SConstruct`, `applications/SConscript`, `board/linker_scripts/link.lds` | Build linkage and reservation of `0x0801F000–0x0801FFFF` (4 × 1 KiB), not in the ELF load image |
@@ -79,31 +79,40 @@ Handshake completion deadline: 5 seconds; individual frames: 2 seconds. Authenti
 
 The 128 KiB option links firmware into 124 KiB and reserves the four remaining pages. Use only a board verified writable over the full range. Production updates must preserve these pages and must not mass-erase. The store uses Flash wear distribution, commit/read-back, boot-slot journaling and fail-closed recovery for ambiguous data. See [the store test notes](tests/ble-auth/store_README.md) for the modeled faults.
 
+## Asynchronous Shell output
+
+- FinSH enqueues raw bytes in a static 256-byte FIFO for its published generation. LF still expands to CRLF, reserving room for both bytes before enqueuing either. If the FIFO is full, FinSH waits on a separate progress semaphore without holding a mutex or IRQ mask. Revocation or an obsolete generation cancels pending output rather than re-routing it.
+- `bleauth` checks link/revocation and RX before sending at most one S2C frame. If RX used its whole read budget, it checks RX again before starting TX. It takes up to 64 payload bytes when full-sized data is available, or when the oldest pending byte has waited 3 ms (3 ticks at 1 kHz). It alone encodes frames and assigns TX sequence numbers. The 3 ms is a batching threshold, not a UART completion or BLE delivery guarantee. BPM1 v1, the verified RX ring (128 B), transport limits and persistent storage are unchanged.
+- A binary work semaphore is signaled on an empty-to-nonempty TX transition, a 64-byte threshold crossing, connection edges, a UART RX watermark, and session/configuration changes. A wait of at most 2 ms also catches short RX bursts, sticky overflow, and deadlines. Queue state, not a semaphore token, decides whether there is work. `guard` protects the session and configuration; it is released before data-frame UART I/O and reacquired for completion against the captured generation. The handshake still uses `guard` for one record at a time. `tx_lock` serializes entire UART records including telemetry. FinSH does not acquire either lock on its normal output path.
+- With DX32 enabled, UART3 TX uses the F1 transmit interrupts instead of making `bleauth` poll each byte. The driver holds `tx_lock`, checks the owner and epoch before submitting the first byte atomically with respect to firmware IRQs, and uses the TX-complete flag for the last byte. Revocation cancels unsent data; a started record on a still-live link can finish so it cannot corrupt the next telemetry record. A physical edge invalidates the old epoch. `ble disconnect` shares one 100 ms budget for both enqueuing its closing message and draining the queue plus any in-flight frame, then revokes. This is not a peer acknowledgment and does not physically disconnect the radio.
+
 ## References
 
 - DX32-PM1AT 蓝牙模块技术手册 V1.1, §10.3, printed p. 10: connection-status output and `AT+LED=2`. The vendor PDF is not redistributed here.
 - STMicroelectronics: [STM32F103x8/xB datasheet (DS5319)](https://www.st.com/resource/en/datasheet/stm32f103c8.pdf), [STM32F10xxx Flash programming manual (PM0075)](https://www.st.com/resource/en/programming_manual/pm0075-stm32f10xxx-flash-memory-microcontrollers-stmicroelectronics.pdf).
+- STMicroelectronics: [RM0008](https://www.st.com/resource/en/reference_manual/cd00171190.pdf), §27.3.2 and §27.6.1: USART TXE for refilling the data register and TC for the end of the final byte.
 - [RFC 4231](https://www.rfc-editor.org/rfc/rfc4231) and [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869): HMAC and HKDF known-answer tests. See the [vendoring notes](workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/applications/ble_auth/vendor/README.md) for exact upstream revisions and licenses.
+- The pinned RT-Thread sources define the [semaphore ceiling and ISR wakeup path](workspace/rt-thread-temp/src/ipc.c), [Serial V1 RX indications and FIFO status](workspace/rt-thread-temp/components/drivers/serial/dev_serial.c), and [millisecond-to-tick rounding](workspace/rt-thread-temp/src/clock.c).
 
 ## Verification and limits
 
 - `python tests/ble-auth/protocol_vectors.py --cc GCC` exercises the production C codec against independent Python HMAC and known answers from RFC 4231/RFC 5869. `python tests/ble-auth/store_run.py --cc GCC` runs the fault-injection store tests. No actual credentials are used.
-- `python tests/ble-auth/transport_run.py --cc GCC` checks the production DX32 driver with a host UART/PIN fake. All three cases passed: an RX saturation leaves telemetry aligned on the existing link, and simulated UART short writes in either record class block both senders until a new link epoch.
-- `python tests/ble-auth/run.py --elf ELF --expect-sha256 SHA256 --renode RENODE_EXE --out FRESH_DIR` drives the release ELF's UART, PB4 edge, HAL journal and native shell. Renode mocks the radio and physical Flash timing. The host store harness independently exercises interrupted writes. Neither proves brownout behavior, signal edges, CDC enumeration, an ESP-IDF client implementation or physical BLE.
-- The Blue Pill firmware candidate passed all five protocol groups, the store lifecycle and 1,595 injected Flash faults, and the Renode 1.17.1 BLE gate. The latter covers local provisioning/cancellation, a verified native MSH exchange, rejected legacy admission, restart/reconnect, handshake timeout and recovery, and independent telemetry. The separately rebuilt non-BLE image passed 31/31 `air` checks and the local handoff gate. No board was flashed for these checks.
+- `python tests/ble-auth/transport_run.py --cc GCC` tests the production DX32 driver at the UART/PIN boundary: wake hints, first-byte admission, RX saturation and error handling, PB4 epoch changes, TXE stalls and final TC. `python tests/ble-auth/secure_tx_run.py --cc GCC` runs the production transport and codec against a deterministic RTOS/wire fake: batching, tick wrap, FIFO wrap/backpressure, LF with one free byte, RX scheduling, USB handoff, bounded close, initialization cleanup, and failed UART writes.
+- `python tests/ble-auth/run.py --elf ELF --expect-sha256 SHA256 --renode RENODE_EXE --out FRESH_DIR --require-async-aggregation` drives the release ELF's UART, PB4 edge, HAL journal and native shell. The gate checks exact authenticated echo bytes and CRLF, the close message before revocation and a successful new session after reconnect. The original synchronous build emitted 64 frames for a 64-byte echo; the asynchronous candidate emitted one. Omit `--require-async-aggregation` to characterize the synchronous build without failing on frame count.
+- Renode does not model the physical radio or real Flash timing. The host and emulator checks do not prove line-rate UART behavior, BLE/USB operation, or physical power-loss behavior. No board was flashed for these checks.
 - There is **no confidentiality**. HMAC does not stop observation or a live relay. Use a unique high-entropy PSK per device. The key is plaintext in internal Flash and physical/debug access is outside this threat model. No irreversible read protection is applied. External restoration of a complete older valid image is indistinguishable without an independent monotonic trust anchor; if journal data is lost/restored, rotate to a **new** client-generated key before provisioning. There is no guarantee of secure forensic erase, peripheral buffer erasure, or zero bytes already on the wire at a disconnection edge.
-- The pinned UART driver does not report every physical USART overrun to the authentication worker. Software FIFO saturation is detected; malformed or missing authenticated bytes still fail frame, sequence, or idle checks. Size/flow-control behavior on a real module needs hardware validation.
+- With DX32 enabled, the USART3 IRQ records sampled hardware RX errors and the driver also detects software FIFO saturation. RX loss invalidates Shell admission without corrupting telemetry framing on a functioning link. The host register fake and Renode do not reproduce all physical IRQ timing, overrun or flow-control behavior; those remain board checks.
 
 ### Cortex-M3 resource comparison
 
-GNU Arm 14.3.Rel1, relative to the preceding periodic-telemetry DX32 candidate (`58a6530` era):
+GNU Arm 14.3.Rel1, measured on the periodic-telemetry candidate, synchronous PSK baseline, and asynchronous transport candidate:
 
-| Measure | Before | Authenticated | Change |
+| Measure | Telemetry only | Synchronous PSK (`7a506b4`) | Asynchronous PSK |
 |---|---:|---:|---:|
-| Firmware Flash (`text + data`) | 67,268 B | 77,040 B | +9,772 B |
-| Linked SRAM (`data + bss`) | 14,072 B | 16,624 B | +2,552 B |
-| Separate credential journal | 0 B | 4,096 B | +4,096 B |
+| Firmware Flash (`text + data`) | 67,268 B | 77,040 B | 78,892 B |
+| Linked SRAM (`data + bss`) | 14,072 B | 16,624 B | 16,664 B |
+| Separate credential journal | 0 B | 4,096 B | 4,096 B |
 
-The tested ELF's last file-backed byte is below `0x08012CF0` (exclusive end), before the journal at `0x0801F000`. At the sample point in Renode, the stack high-water marks were 53% FinSH, 38% authentication, 44% telemetry and 38% sampling. These are sampled workloads, not worst-case limits. The linked SRAM remainder of 3,856 B is not a live free-heap measurement.
+The async worker stack is 1,408 B to leave room for the SC8 driver's on-demand Serial V1 allocation. Renode exercised a successful SC8 sample and reported stack high-water marks of 32% FinSH, 53% `bleauth`, 44% telemetry and 38% sampling. These are sampled workloads, not worst-case limits.
 
-Resource-comparison baseline ELF SHA-256: `3d6789eeae094652608bb0dffb2d00b7e9d773597e49d2c14c09f43db16527fe`. Authenticated Renode ELF SHA-256: `182d1561238b1be9a3996be1dd1474e9ed82fe72b68d0a94e1f47f217b5a197e`. The ELF itself and captures are not added to this source release.
+ELF SHA-256: telemetry `3d6789eeae094652608bb0dffb2d00b7e9d773597e49d2c14c09f43db16527fe`; synchronous PSK `182d1561238b1be9a3996be1dd1474e9ed82fe72b68d0a94e1f47f217b5a197e`; asynchronous PSK `d569907d47db84cf35138800776ac7ebf7e82e1a4d5fefbbc3b4674bc71cca8e`. ELFs and captures are not added to this source release.

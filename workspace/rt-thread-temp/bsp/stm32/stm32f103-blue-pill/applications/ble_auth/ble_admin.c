@@ -5,6 +5,8 @@
 #include "local_console.h"
 #include "secure_transport.h"
 
+#define DISCONNECT_FLUSH_MS 100
+
 static int hex_nibble(int c)
 {
     if (c >= '0' && c <= '9')
@@ -76,8 +78,17 @@ static int ble(int argc, char **argv)
     }
     if (argc == 2 && rt_strcmp(argv[1], "disconnect") == 0)
     {
-        rt_kprintf("ble: session closed\n");
-        bp_secure_revoke();
+        uint32_t owner = bp_console_ble_owner();
+
+        if (owner)
+            bp_secure_close(owner, "ble: session closed\n", DISCONNECT_FLUSH_MS);
+        else if (bp_console_is_local())
+        {
+            rt_kprintf("ble: session closed\n");
+            bp_secure_revoke(0);
+        }
+        else
+            return -RT_EPERM;
         return RT_EOK;
     }
     if (!bp_console_is_local())

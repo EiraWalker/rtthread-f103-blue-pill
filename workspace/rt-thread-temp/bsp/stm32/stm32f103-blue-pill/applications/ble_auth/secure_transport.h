@@ -15,10 +15,15 @@
 /* The console uses these without blocking, including with IRQs masked. */
 uint32_t bp_secure_generation(void); /* zero means no authenticated route */
 int bp_secure_read(void);
-void bp_secure_revoke(void);
+void bp_secure_revoke(uint32_t generation); /* zero: trusted local request */
 
-/* Thread context only. */
+/* Single Shell producer; may block for space, but never sends to UART. */
 void bp_secure_write_shell(uint32_t generation, const char *text);
+/* Wait for both the raw queue and the admitted UART frame, not a peer ACK. */
+bool bp_secure_flush(uint32_t generation, int32_t timeout_ms);
+/* One deadline for enqueue and drain; always revoke the specified owner. */
+void bp_secure_close(uint32_t generation, const char *text, int32_t timeout_ms);
+/* Thread context only. */
 int bp_secure_set_key(const uint8_t key[BP_AUTH_KEY_SIZE]);
 int bp_secure_erase_key(void);
 int bp_secure_set_enabled(bool enabled);
