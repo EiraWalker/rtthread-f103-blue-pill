@@ -75,20 +75,27 @@ WATCH_STEPS = {
 }
 # Try the retired watch spelling last so it cannot swallow later commands on a RED baseline.
 CASES = (*(label for label in COMMANDS if label != 'air-old-watch'), *WATCH_STEPS, 'air-old-watch')
+BACKGROUND_CASES = (*CASES[:CASES.index('air-cold')], 'background-first', *CASES[CASES.index('air-cold'):])
+# Including 2 ms per injected byte, these checkpoints bracket guest t=5
+# and t=10 seconds without changing fixtures during a sensor transaction.
+BACKGROUND_STEPS = {**WATCH_STEPS, 'background-first': (advance('0.260'),),
+                    'watch-before-next': (advance('0.060'),)}
 
 
-def release_script(sc8, elf, out, fixtures):
+def release_script(sc8, elf, out, fixtures, background=False):
     lines = sc8.machine(elf, 'release') + fixtures('ready')
     lines += sc8.capture(out, 'boot', [advance('0.250')])
     # Capture the full second sample just after the five-second boundary, not before.
-    for label in CASES:
+    for label in BACKGROUND_CASES if background else CASES:
+        if label == 'background-first':
+            lines += fixtures('ready')
         if label in PROFILES:
             lines += fixtures(PROFILES[label])
         if label in COMMANDS:
             settle = '1.250' if label in SETTLE_LONG else '0.250'
             steps = [*sc8.base.rx_line(COMMANDS[label]), advance(settle)]
         else:
-            steps = WATCH_STEPS[label]
+            steps = (BACKGROUND_STEPS if background else WATCH_STEPS)[label]
         lines += sc8.capture(out, label, steps)
     return lines
 
@@ -284,9 +291,10 @@ def monitor_reports(sc8, out, labels, padding):
     return ({r[0]: r[1:] for r in sc8_rows}, {r[0]: r[1:] for r in aht_rows})
 
 
-def verify(sc8, out, padding):
+def verify(sc8, out, padding, background=False):
     fail, base = sc8.fail, sc8.base
-    labels = ['boot', *CASES]
+    cases = BACKGROUND_CASES if background else CASES
+    labels = ['boot', *cases]
     usart2, gpio = monitor_reports(sc8, out, labels, padding)
     # Check actual registered objects first: the previous Nano ELF can boot and
     # render the dashboards but cannot satisfy the device framework contract.
@@ -295,14 +303,15 @@ def verify(sc8, out, padding):
                         command=COMMANDS[label])
     devices = verify_devices(fail, body)
     results = [verify_standard_boot(sc8, out, usart2, gpio)]
-    sampled = {*DASHBOARDS, *SENSOR_TABLES, 'watch-first', 'watch-second'}
+    sampled = {*DASHBOARDS, *SENSOR_TABLES, 'watch-second'}
+    sampled.update(('background-first', 'watch-idle') if background else ('watch-first',))
     modes = {'air-co2-timeout': 3, 'air-co2-outside': 1, 'air-co2-bad-crc': 2,
              'air-co2-resync': 4, 'air-co2-truncated': 7}
     responses = {0: sc8.SAMPLE, 1: sc8.OUTSIDE, 2: sc8.CORRUPT, 3: '',
                  4: sc8.ACTIVE + '-' + sc8.SAMPLE, 7: sc8.TRUNCATED}
     frames = {'air-partial': base.BAD_CRC, 'air-cold': base.COLD,
               'air-sensor-partial': base.BAD_CRC, 'air-sensor-cold': base.COLD}
-    for label in CASES:
+    for label in cases:
         raw = (out / (label + '.uart')).read_bytes()
         returns = (label in COMMANDS and label != 'watch-first') or label == 'watch-stop'
         body = command_body(fail, raw, label, base.PROMPT, command=COMMANDS.get(label), returns_to_prompt=returns)
@@ -327,7 +336,7 @@ def verify(sc8, out, padding):
         elif label in INVALID:
             verify_invalid(fail, body, label)
         elif label in ('watch-first', 'watch-second'):
-            seconds = 0 if label == 'watch-first' else 5
+            seconds = (0 if label == 'watch-first' else 5) + (5 if background else 0)
             verify_dashboard(fail, body, label, elapsed=f'elapsed 00:00:{seconds:02}')
             result['elapsed_seconds'] = seconds
         elif label == 'watch-stop':
@@ -335,9 +344,10 @@ def verify(sc8, out, padding):
         else:
             fail(not body, f'{label}: unexpected watch output: {body!r}')
         mode = modes.get(label, 0) if label in sampled else None
-        result['sc8'] = sc8.verify_bus(label, usart2[label], sc8.REQUEST if mode is not None else '',
-                                      responses.get(mode, ''), (mode,) if mode is not None else ())
-        fail(all(int(s['usart2_cr1'], 16) & 0x20 for s in result['sc8']['serial']),
+        serial = sc8.verify_bus(label, usart2[label], sc8.REQUEST if mode is not None else '',
+                                responses[mode] if mode is not None else '', (mode,) if mode is not None else ())
+        result['sc8'] = serial
+        fail(all(int(s['usart2_cr1'], 16) & 0x20 for s in serial['serial']),
              f'{label}: official serial RXNE interrupt not enabled during the SC8 request')
         frame = frames.get(label, base.WARM)
         bus = (base.STATUS, base.TRIGGER, base.BUSY, frame) if mode is not None else ()

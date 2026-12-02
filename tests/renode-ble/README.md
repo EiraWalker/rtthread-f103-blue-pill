@@ -1,36 +1,40 @@
-# Renode: DX32 serial, MSH, and air telemetry
+# Renode: periodic air telemetry and DX32 shell
 
-Use the exact uninstrumented BLE-enabled Standard RT-Thread ELF and its SHA-256. Supply the executable for the project's Renode 1.17.1 and a new evidence directory:
+Run the exact uninstrumented BLE-enabled Standard RT-Thread ELF with Renode 1.17.1. Supply the ELF's SHA-256 and a new evidence directory:
 
 ```sh
-python tests/renode-ble/run.py --renode RENODE_EXE --elf CANDIDATE_ELF --expect-sha256 SHA256 --out NEW_DIR
+python -B tests/renode-ble/run.py --renode RENODE_EXE --elf CANDIDATE_ELF --expect-sha256 SHA256 --out NEW_DIR
 ```
 
-The default profile is `portable-64k`: 64 KiB Flash and 20 KiB SRAM. Use `--profile candidate-128k` only for an image explicitly built for a target whose full 128 KiB Flash is independently verified. That profile keeps the 20 KiB SRAM bound. Neither profile verifies physical capacity. The existing `tests/renode-air/run.py` and watch handoff gate still default to 64 KiB and do not gain USART3.
+The default `portable-64k` profile models 64 KiB Flash and 20 KiB SRAM. Use `--profile candidate-128k` for a 128 KiB build; it keeps the 20 KiB SRAM bound. Neither profile verifies physical Flash capacity. Add `--telemetry-only` to skip the DX32 shell lease tests while exercising the periodic service, on-demand commands, and watch.
 
-## ESP integration input and captures
+The gate observes real SC8 USART2 and AHT20 GPIO/I²C transactions and raw USART1/3 output. It checks:
 
-Pass `--remote-air-command-file ESP_FFE1_WRITE_BIN` to replay the exact ESP central GATT write bytes into USART3 in both remote telemetry checkpoints. The file must contain exactly `air send` followed by one CR (`0x0d`), with no LF, claim byte, or other bytes. The separate `remote-claim-ble` checkpoint supplies the required Ctrl+] (`0x1d`). The runner snapshots the source input as `remote-air-command.bin`, checks its SHA-256 against the original after execution, and records both in `summary.json`. Without the option the runner sends the fixed command from its standalone test fixture.
+- No sample before the first deadline; one sample near 5 seconds and no telemetry by default. `air` and `air sensor` still sample on demand; `air send` returns unknown/usage.
+- Enabling does not replay a cached sample. Asynchronous v2 records at the next fixed deadlines include a successful sample, a subsequent bad-AHT20-CRC sample with `null` temperature/RH and valid `522` ppm, then recovery with a negative temperature. Sequence numbers count muted and failed periodic samples; `elapsed_ms` reflects sample completion, not the trigger or a shell command. Each record ends in LF; after a partial shell prompt or echo, a separate LF starts the record on its own line.
+- Disabling suppresses UART3 records without stopping sampling. `air watch` initially renders the cached failure despite the fixture having changed, then renders the latest cold sample with no extra sensor transactions. Ctrl+C returns the local prompt.
+- The full gate also checks UART3 registration and modeled configuration, fixed console routes, inactive input rejection, local versus remote native FinSH editing, partial command preemption, explicit close, and claimed/unclaimed 60-second lease expiry.
 
-All `*.ble.uart` files contain raw USART3 TX bytes. The matching `*.uart` files capture USART1 independently. Consumers must read them in binary mode:
+`summary.json` lists guest-time windows, cases, and input/evidence hashes. `*.uart` and `*.ble.uart` contain raw USART1 and USART3 output respectively. `monitor.log` retains the raw Renode diagnostics.
 
-| Checkpoint | Raw evidence | What to expect |
-|---|---|---|
-| `local-authorize-ble` | `local-authorize-ble.uart`, `local-authorize-ble.ble.uart` | Local arm reply and prompt; no bytes on USART3 yet. |
-| `remote-claim-ble` | `remote-claim-ble.ble.uart` | Native fresh prompt after Ctrl+], on USART3 only. |
-| `remote-native-edit-*` | `remote-native-edit-partial.ble.uart`, `remote-native-edit-complete.ble.uart` | Raw command editing, ANSI clear-screen reply, and prompt match USART1 byte-for-byte. |
-| `remote-air-send` | `remote-air-send.ble.uart` | Native command echo/reply and exactly one `@AIR` line, `2264` / `2451` / `522`; terminal traffic intentionally remains in the capture. |
-| `remote-air-send-partial-null` | `remote-air-send-partial-null.ble.uart` | Native command echo/reply and exactly one `@AIR` line with `null` temperature and RH (bad AHT20 CRC), and `522` ppm. |
-| `local-air-send*` | Corresponding `*.ble.uart` files | Only the exact LF-terminated telemetry record, no shell output. These cases also cover silent SC8, both readings unavailable, and cold recovery. |
+## ESP production bridge interop
 
-The other checkpoints verify registered UART3, its modeled configuration and RX idle pull-up, and fixed console routing from both inputs. They also check silent UART3 boot, rejection before claim or after revocation, local UART priority during a partial BLE line, local editing after preemption, local-only arming, explicit close, and the 60-second timeout with and without a claim. SC8/AHT20 fixture transcripts verify one sample per telemetry command and no sample for inactive or aborted peer input. `summary.json` records input and evidence hashes. The raw monitor log retains USART TC-clear warnings and other diagnostics.
+Use a compatible frozen ESP source tree and a host GCC. The probe compiles production `dx32_bridge.c` with the ESP project's fake SDK and uses the real discovery, write, notification, read, and disconnect paths:
+
+```sh
+python -B tests/renode-ble/esp_interop.py prepare --esp-root ESP_SOURCE --cc HOST_GCC --out ESP_BUILD
+python -B tests/renode-ble/run.py --renode RENODE_EXE --elf CANDIDATE_ELF --expect-sha256 SHA256 --profile candidate-128k --remote-air-command-file ESP_BUILD/ffe1-air-status.bin --out RENODE_EVIDENCE
+python -B tests/renode-ble/esp_interop.py check --build ESP_BUILD --renode-evidence RENODE_EVIDENCE
+```
+
+`prepare` captures the actual `air ble status\r` FFE1 write. The full Renode gate snapshots this file and injects the bytes into the claimed UART3 native MSH; the claim (Ctrl+]) is a separate phase. `check` verifies the injected status bytes in the Monitor script, then feeds the untouched UART3 captures into production ESP bridge receive callbacks at the simulated FFE2 notification boundary. The captures include native shell edit/reply bytes and three asynchronous `@AIR` lines. The gate splits within `@AIR ` and within `"temp_centi"`, requires byte-for-byte reconstruction, and checks that disconnect drops a queued stale fragment. The Python test oracle, not the ESP firmware, decodes the v2 JSON.
 
 ### Historical RED
 
-Use the committed `fd46ae70c94b3ccdc638473139bbe97845192082:air/rtthread-blue-pill-air.elf` (SHA-256 `23475ea6da6b756caa71e57d8aaf79e5364ec2293a5ff169599a2682e6c15307`) exported byte-for-byte. Add `--telemetry-only` to the standalone command: the historical image has no USART3 driver, so this runs local ingress and fails on `air: unknown subcommand`, not on attempting to inject into a disabled receiver.
+The pre-periodic `f629e11` 128 KiB DX32 ELF (SHA-256 `e6c733c2a2747127e2a17fee7a066007b733eedf04916edff1b1f9b8af5cdaca`) boots under the new `--telemetry-only --profile candidate-128k` gate and fails at `first-snapshot-muted`: zero sensor requests in the first sampling window. Prior one-shot v1 `air send` runs are historical evidence only.
 
 ## Interactive Renode
 
-Use the same command with `--interactive`. In the Monitor run `uart_connect sysbus.usart1`; type `ble msh on` on the local shell. Press Escape twice to return to the Monitor, then run `uart_connect sysbus.usart3` and send Ctrl+]. In the event the host terminal intercepts it, leave the UART view and run `sysbus.usart3 WriteChar 0x1d` in the Monitor before reconnecting. Press Escape twice and enter `quit` to exit. The interactive terminal uses Renode's built-in UART view; model warnings are hidden, not guest bytes.
+Use the same standalone command with `--interactive`. In the Monitor run `uart_connect sysbus.usart1`; use `air ble enable` to start emission or `ble msh on` to arm remote MSH. Escape twice returns to the Monitor; `uart_connect sysbus.usart3` shows raw UART3 output. Send Ctrl+] to claim; if the terminal intercepts it, return to the Monitor and run `sysbus.usart3 WriteChar 0x1d` before reconnecting. Escape twice and `quit` exits Renode.
 
-This exercises the emulated UART/interrupt paths, not GATT or RF, signal timing or physical sensor accuracy. USB CDC is not modeled in this fixture; only the USART1 local route is exercised. The ESP parser or controller must be verified separately with these captures.
+The gate does not verify USB CDC, radio/GATT behavior over the air, electrical timing, or physical sensor accuracy.

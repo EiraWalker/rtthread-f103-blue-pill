@@ -8,8 +8,9 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-PHASES = ('remote-native-edit-partial', 'remote-native-edit-complete',
-          'remote-air-send', 'remote-air-send-partial-null')
+STATUS_PHASE = 'remote-air-status'
+TELEMETRY_PHASES = ('periodic-air-ready', 'periodic-air-bad-crc', 'periodic-air-recovery')
+PHASES = ('remote-native-edit-partial', 'remote-native-edit-complete', STATUS_PHASE, *TELEMETRY_PHASES)
 SPLITS = (1, 2, 5, 13, 3, 7, 20)
 
 
@@ -41,8 +42,8 @@ def export(evidence):
         if not raw or sha256(raw).hexdigest() != report['evidence_sha256'].get(name):
             raise ValueError(f'Missing, empty or modified captured bytes: {name}')
         cuts = ()
-        if phase in PHASES[-2:]:
-            marker = raw.index(b'\n@AIR ') + 1
+        if phase in TELEMETRY_PHASES:
+            marker = raw.index(b'@AIR ')
             field = raw.index(b'"temp_centi"', marker)
             cuts = (marker + 2, field + 5)
         for index, block in enumerate(chunks(raw, cuts)):

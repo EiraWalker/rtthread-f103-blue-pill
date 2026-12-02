@@ -26,6 +26,7 @@ IMAGES = ('initial', 'final')
 WATCH_COMMAND = {'initial': 'air --watch', 'final': COMMANDS['watch-first']}
 HELP_COMMAND = {'initial': 'air --help', 'final': COMMANDS['air-help']}
 PHASES = ('boot', 'watch-first', 'handoff', 'idle', 'help-after-idle')
+BACKGROUND_PHASES = ('boot', 'background-first', *PHASES[1:])
 READBACKS = ('before_write', 'immediately_after_write', 'after_resume', 'after_help')
 INITIAL_SAMPLE = (b'Temperature: 22.64 C, Comfortable\r\n'
                   b'Humidity: 24.51 %RH, Very dry\r\n'
@@ -59,27 +60,32 @@ def handoff_address(nm_output):
 
 
 
-def script(elf, out, address, image):
+def script(elf, out, address, image, background=False):
     read = f'sysbus ReadByte {address}'
-    steps = (
+    steps = [
         ['emulation RunFor "1.250"'],
         [*base.rx_line(WATCH_COMMAND[image]), 'emulation RunFor "0.250"'],
         [read, f'sysbus WriteByte {address} 0x01', read, 'emulation RunFor "0.250"', read],
         ['emulation RunFor "5.250"'],
         [*base.rx_line(HELP_COMMAND[image]), 'emulation RunFor "0.250"', read],
-    )
+    ]
+    phases = PHASES
+    if background:
+        phases = BACKGROUND_PHASES
+        steps.insert(1, ['emulation RunFor "4.000"'])
     lines = sc8.machine(elf, 'release') + [
         'sysbus.gpioPortB SetScenario "ready"', 'sysbus WriteDoubleWord 0x60000020 0',
     ]
-    for phase, commands in zip(PHASES, steps, strict=True):
+    for phase, commands in zip(phases, steps, strict=True):
         lines += sc8.capture(out, phase, commands)
     return '\n'.join(lines) + '\n'
 
 
-def verify(out, image, padding, standard):
+def verify(out, image, padding, standard, background=False):
     green = image == 'final'
     monitor = (out / 'monitor.log').read_text(encoding='utf-8', errors='replace')
-    sensor, aht = monitor_reports(sc8, out, list(PHASES), padding)
+    phases = BACKGROUND_PHASES if background else PHASES
+    sensor, aht = monitor_reports(sc8, out, list(phases), padding)
     if standard:
         verify_standard_boot(sc8, out, sensor, aht)
     else:
@@ -88,7 +94,7 @@ def verify(out, image, padding, standard):
     if green:
         body = command_body(sc8.fail, uart['watch-first'], 'watch-first', base.PROMPT,
                             command=WATCH_COMMAND[image], returns_to_prompt=False)
-        verify_dashboard(sc8.fail, body, 'watch-first', elapsed='elapsed 00:00:00')
+        verify_dashboard(sc8.fail, body, 'watch-first', elapsed='elapsed 00:00:05' if background else 'elapsed 00:00:00')
     else:
         sc8.fail(uart['watch-first'] == b'air --watch\r\n===========uptime 00:00:01===========\r\n' + INITIAL_SAMPLE,
                  f'Initial first report must complete exactly once before injection: {uart["watch-first"]!r}')
@@ -108,8 +114,10 @@ def verify(out, image, padding, standard):
         sc8.fail(not uart['handoff'] and not uart['help-after-idle']
                  and uart['idle'] == b'===========uptime 00:00:06===========\r\n' + INITIAL_SAMPLE,
                  f'Initial image did not reproduce continued sampling with no prompt or help reply: {uart!r}')
-    for phase in PHASES[1:]:
-        sampled = phase == 'watch-first' or (phase == 'idle' and not green)
+    if background:
+        sc8.fail(not (out / 'background-first.uart').read_bytes(), 'Background sampling printed to the console')
+    for phase in phases[1:]:
+        sampled = phase in ('background-first', 'idle') if background else phase == 'watch-first' or (phase == 'idle' and not green)
         sc8.verify_bus(phase, sensor[phase], sc8.REQUEST if sampled else '',
                        sc8.SAMPLE if sampled else '', (0,) if sampled else ())
         bus = (base.STATUS, base.TRIGGER, base.BUSY, base.WARM) if sampled else ()
@@ -119,18 +127,18 @@ def verify(out, image, padding, standard):
             sc8.fail(aht[phase] == ('44444444', '0000', ';'.join(bus)),
                      f'Unexpected AHT20 bus in {phase}: {aht[phase]!r}')
     return dict(handoff_readbacks=dict(zip(READBACKS, readbacks, strict=True)),
-                idle_virtual_seconds='5.250', idle_sensor_requests=int(not green),
+                idle_virtual_seconds='5.250', idle_sensor_requests=int(background or not green),
                 help_responded=green, handoff_prompts=uart['handoff'].count(base.PROMPT))
 
 
-def run(image, out, override, expected, renode):
+def run(image, out, override, expected, renode, background=False, nm=None):
     inputs = (Path(__file__), HERE / 'run.py', HERE / 'acceptance.py', SC8_RUNNER, sc8.OLD / 'run_tests.py',
               sc8.OLD / 'blue-pill.repl', sc8.REPL, *sc8.MODELS,
               *((RECEIPT,) if image == 'final' and override is None else ()))
     input_hashes = {path: base.digest(path) for path in inputs}
     elf, expected_sha = (override, expected) if override else image_identity(image)
     sc8.fail(base.digest(elf) == expected_sha, f'Unexpected ELF identity: {elf}')
-    nm = base.ROOT / 'workspace/toolchain/bin/arm-none-eabi-nm.exe'
+    nm = nm or base.ROOT / 'workspace/toolchain/bin/arm-none-eabi-nm.exe'
     nm_cmd = [str(nm), '--defined-only', '-S', str(elf)]
     nm_raw = subprocess.check_output(nm_cmd, timeout=15)
     nm_text = nm_raw.decode('ascii')
@@ -148,10 +156,10 @@ def run(image, out, override, expected, renode):
     (out / 'symbols.txt').write_bytes(nm_raw)
     (out / 'program-headers.txt').write_bytes(headers)
     resc = out / 'run.resc'
-    resc.write_text(script(elf, out, address, image), encoding='utf-8')
+    resc.write_text(script(elf, out, address, image, background), encoding='utf-8')
     args = [str(renode), '--disable-gui', '--console', '--plain', '--hide-analyzers',
             '--config', str(out / 'renode.config'), '-e', f'include {base.monitor_path(resc)}; quit']
-    summary = dict(image=image, elf=str(elf), elf_sha256=expected_sha, standard=standard,
+    summary = dict(image=image, elf=str(elf), elf_sha256=expected_sha, standard=standard, background_sampling=background,
                    renode=version, handoff_address=address, nm_command=nm_cmd, readelf_command=readelf_cmd,
                    monitor_command=args, elf_zero_fill_spill=padding,
                    runner_command=[sys.executable, *sys.argv], scope='Injected guest RAM flag; USART1 only, no USB CDC model',
@@ -163,7 +171,7 @@ def run(image, out, override, expected, renode):
         sc8.fail(summary['renode_exit'] == 0, f'Renode exited {summary["renode_exit"]}; see monitor.log')
         sc8.fail(base.digest(elf) == expected_sha and all(base.digest(p) == sha for p, sha in input_hashes.items()),
                  'ELF or simulator inputs changed while running')
-        summary.update(verify(out, image, padding, standard))
+        summary.update(verify(out, image, padding, standard, background))
         summary['verdict'] = 'GREEN' if image == 'final' else 'RED (expected regression)'
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         summary.update(verdict='ERROR', reason=str(exc))
@@ -183,12 +191,17 @@ def main():
     parser.add_argument('--elf', type=Path, help='explicit final candidate ELF instead of air/ artifact')
     parser.add_argument('--expect-sha256', help='required with an explicit ELF')
     parser.add_argument('--renode', type=Path, default=base.TOOL)
+    parser.add_argument('--nm', type=Path, help='arm-none-eabi-nm executable; readelf must be alongside it')
+    parser.add_argument('--background-sampling', action='store_true', help='expect periodic sampling independently of watch')
     args = parser.parse_args()
     if bool(args.elf) != bool(args.expect_sha256) or (args.elf and args.image != 'final'):
         parser.error('--elf and --expect-sha256 must be supplied together, and only for final')
+    if args.background_sampling and not args.elf:
+        parser.error('--background-sampling requires an explicit final ELF')
     try:
         return run(args.image, args.out.resolve(), args.elf.resolve() if args.elf else None,
-                   args.expect_sha256, args.renode.resolve())
+                   args.expect_sha256, args.renode.resolve(), args.background_sampling,
+                   args.nm.resolve() if args.nm else None)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
         return 2

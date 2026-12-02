@@ -34,25 +34,14 @@ PLATFORMS = {
     'portable-64k': (64, HERE / 'blue-pill-ble.repl'),
     'candidate-128k': (128, HERE / 'blue-pill-ble-128k-candidate.repl'),
 }
-WIRE = {
-    'ready': b'@AIR {"v":1,"temp_centi":2264,"rh_centi":2451,"co2_ppm":522}\n',
-    'bad-crc': b'@AIR {"v":1,"temp_centi":null,"rh_centi":null,"co2_ppm":522}\n',
-    'co2-silent': b'@AIR {"v":1,"temp_centi":2264,"rh_centi":2451,"co2_ppm":null}\n',
-    'both-invalid': b'@AIR {"v":1,"temp_centi":null,"rh_centi":null,"co2_ppm":null}\n',
-    'cold': b'@AIR {"v":1,"temp_centi":-1250,"rh_centi":7500,"co2_ppm":522}\n',
-}
-PROFILES = {
-    'ready': ('ready', 0, base.WARM), 'bad-crc': ('bad-crc', 0, base.BAD_CRC),
-    'co2-silent': ('ready', 3, base.WARM), 'both-invalid': ('bad-crc', 3, base.BAD_CRC),
-    'cold': ('cold', 0, base.COLD),
-}
+FIXTURES = {'ready': base.WARM, 'bad-crc': base.BAD_CRC, 'cold': base.COLD}
+WIRE_VALUES = {'ready': (2264, 2451, 522), 'bad-crc': (None, None, 522), 'cold': (-1250, 7500, 522)}
 EDIT_PART = b'cleax\x08'
 EDIT_END = b'r\r'
 ALLOW = b'ble msh on\r'
 CLAIM = b'\x1d'
-AIR_SEND = b'air send\r'
-AIR_SENT = b'air: uart3 write complete (no BLE delivery ACK)\r\n'
-REMOTE_AIR_PHASES = frozenset(('remote-air-send', 'remote-air-send-partial-null'))
+AIR_STATUS = b'air ble status\r'
+REMOTE_AIR_PHASE = 'remote-air-status'
 # The stock UART transfers bytes through its IRQ instead of exercising the
 # GPIO pads. Check those independent register settings after boot as well.
 UART3_REGS = {
@@ -68,62 +57,103 @@ class Phase:
     name: str
     source: str = 'local'
     rx: bytes = b''
-    settled: str = '0.250'
-    profile: str | None = None
+    settled: int = 250
+    until: int | None = None
+    fixture: str | None = None
+    readings: str | None = None
+    sample_count: int | None = None
+    sequence: int | None = None
+    deadline: int | None = None
 
 
-TELEMETRY = (
-    Phase('local-air-send', rx=AIR_SEND, profile='ready'),
-    Phase('local-air-send-aht-failure', rx=AIR_SEND, profile='bad-crc'),
-    Phase('local-air-send-co2-failure', rx=AIR_SEND, settled='1.250', profile='co2-silent'),
-    Phase('local-air-send-both-fail', rx=AIR_SEND, settled='1.250', profile='both-invalid'),
-    Phase('local-air-send-recovery', rx=AIR_SEND, profile='cold'),
+BOOT = Phase('boot', fixture='ready')
+FIRST_MUTED_SAMPLE = (
+    Phase('before-first-deadline', until=4900),
+    Phase('first-snapshot-muted', until=5350, readings='ready'),
+    Phase('local-air-status-default', rx=AIR_STATUS),
+    Phase('retired-air-send', rx=b'air send\r'),
+    Phase('plain-air-on-demand', rx=b'air\r', readings='ready'),
+    Phase('sensor-on-demand', rx=b'air sensor\r', readings='ready'),
+    Phase('local-air-enable', rx=b'air ble enable\r'),
 )
 DISABLED_SHELL = (
     # Try claim, unauthorized enable and a command that would produce sensor
     # traffic at the first boot prompt, before sending anything to USART1.
-    Phase('ble-disabled-on-boot', 'ble', CLAIM + ALLOW + AIR_SEND),
+    Phase('ble-disabled-on-boot', 'ble', CLAIM + ALLOW + b'air\r'),
     Phase('device-registration', rx=b'list device\r'),
     Phase('local-console-route-fixed', rx=b'console set uart3\r'),
     Phase('local-native-edit', rx=EDIT_PART + EDIT_END),
     Phase('ble-disabled-partial-input', 'ble', b'untrusted'),
 )
-AUTHORIZED_SHELL = (
+CLAIM_SHELL = (
     Phase('local-authorize-ble', rx=ALLOW),
-    Phase('ble-armed-before-claim', 'ble', AIR_SEND),
+    Phase('ble-armed-before-claim', 'ble', AIR_STATUS),
     Phase('remote-claim-ble', 'ble', CLAIM),
     Phase('remote-console-route-fixed', 'ble', b'console set uart1\r'),
     Phase('remote-native-edit-partial', 'ble', EDIT_PART),
     Phase('remote-native-edit-complete', 'ble', EDIT_END),
-    Phase('remote-air-send', 'ble', AIR_SEND, profile='ready'),
-    Phase('remote-air-send-partial-null', 'ble', AIR_SEND, profile='bad-crc'),
-    Phase('remote-command-before-preemption', 'ble', AIR_SEND[:-1]),
+    Phase(REMOTE_AIR_PHASE, 'ble', AIR_STATUS),
+)
+ENABLED_TELEMETRY = (
+    Phase('enable-does-not-replay', until=9900),
+    Phase('periodic-air-ready', until=10350, readings='ready', sequence=2, deadline=10000),
+    Phase('before-crc-failure', until=14900, fixture='bad-crc'),
+    Phase('periodic-air-bad-crc', until=15350, readings='bad-crc', sequence=3, deadline=15000),
+)
+PREEMPT_SHELL = (
+    Phase('remote-command-before-preemption', 'ble', AIR_STATUS[:-1]),
     Phase('local-preempt-ble', rx=b'\x03'),
-    Phase('ble-disabled-after-preemption', 'ble', b'\r' + CLAIM + AIR_SEND),
+    Phase('ble-disabled-after-preemption', 'ble', b'\r' + CLAIM + AIR_STATUS),
     Phase('local-shell-after-preemption', rx=EDIT_PART + EDIT_END),
+)
+WATCH_AND_RECOVERY = (
+    Phase('local-air-disable', rx=b'air ble disable\r'),
+    Phase('local-air-status-disabled', rx=AIR_STATUS),
+    # Change the fixture before watch: the cached CRC failure, not a new cold
+    # measurement, must be shown initially. Only the periodic sampler may read.
+    Phase('watch-initial', rx=b'air watch\r', fixture='cold'),
+    Phase('watch-before-next-deadline', until=19900),
+    # Keep RX active at the 20 s deadline while watch displays the background sample.
+    Phase('watch-periodic-sample-muted', rx=b'x' * 205, until=20350, readings='cold'),
+    Phase('watch-after-deadline', until=23500),
+    Phase('watch-stop', rx=b'\x03'),
+    Phase('local-air-reenable', rx=b'air ble enable\r', until=24900),
+    Phase('periodic-air-recovery', until=25350, readings='cold', sequence=5, deadline=25000),
+    Phase('local-air-disable-final', rx=b'air ble disable\r'),
+)
+REVOKE_SHELL = (
     Phase('local-rearm-ble', rx=ALLOW),
     Phase('remote-reclaim-ble', 'ble', CLAIM),
     Phase('remote-rearm-denied', 'ble', ALLOW),
     Phase('remote-close-ble', 'ble', b'ble msh off\r'),
-    Phase('ble-disabled-after-close', 'ble', CLAIM + AIR_SEND),
-    Phase('local-arm-for-unclaimed-expiry', rx=ALLOW, settled='60.250'),
-    Phase('ble-disabled-after-unclaimed-expiry', 'ble', CLAIM + AIR_SEND),
+    Phase('ble-disabled-after-close', 'ble', CLAIM + AIR_STATUS),
+    Phase('local-arm-for-unclaimed-expiry', rx=ALLOW, settled=60250, readings='cold', sample_count=12),
+    Phase('ble-disabled-after-unclaimed-expiry', 'ble', CLAIM + AIR_STATUS),
     Phase('local-arm-for-owned-expiry', rx=ALLOW),
     Phase('remote-claim-before-expiry', 'ble', CLAIM),
-    Phase('remote-partial-before-expiry', 'ble', AIR_SEND[:-1], settled='59.000'),
-    Phase('owned-window-expires', settled='1.000'),
-    Phase('ble-disabled-after-owned-expiry', 'ble', b'\r' + CLAIM + AIR_SEND),
+    Phase('remote-partial-before-expiry', 'ble', AIR_STATUS[:-1], settled=59000, readings='cold', sample_count=12),
+    Phase('owned-window-expires', settled=1000),
+    Phase('ble-disabled-after-owned-expiry', 'ble', b'\r' + CLAIM + AIR_STATUS),
     Phase('local-shell-after-expiry', rx=EDIT_PART + EDIT_END),
 )
-BOOT = Phase('boot')
 
 
 def uart_path(out, phase, route):
     return out / (f'{phase}.uart' if route == 'local' else f'{phase}.ble.uart')
 
 
-def advance(seconds):
-    return f'emulation RunFor "{seconds}"'
+def advance(ms):
+    return f'emulation RunFor "{ms // 1000}.{ms % 1000:03}"'
+
+
+def timeline(phases):
+    now = 0
+    for phase in phases:
+        rx_ms = 2 * len(phase.rx)
+        end = phase.until if phase.until is not None else now + rx_ms + phase.settled
+        fail(end > now + rx_ms, f'{phase.name}: invalid guest time window {now}..{end}')
+        yield phase, now, end, end - now - rx_ms
+        now = end
 
 
 def script(elf, out, phases, profile, *, interactive=False):
@@ -132,16 +162,15 @@ def script(elf, out, phases, profile, *, interactive=False):
                         platform=platform, flash_kib=flash_kib)
     if interactive:
         return lines + ['start']
-    for phase in phases:
-        if phase.profile:
-            aht, mode, _frame = PROFILES[phase.profile]
-            lines += [f'sysbus.gpioPortB SetScenario "{aht}"', f'sysbus WriteDoubleWord 0x60000020 {mode}']
+    for phase, _start, _end, settle in timeline(phases):
+        if phase.fixture:
+            lines += [f'sysbus.gpioPortB SetScenario "{phase.fixture}"', 'sysbus WriteDoubleWord 0x60000020 0']
         lines += [f'sysbus.sc8Peer Observe "{phase.name}"', f'sysbus.gpioPortB Observe "{phase.name}"']
         backends = {uart: base.monitor_path(uart_path(out, phase.name, route)) for route, uart in PORT.items()}
         lines += [f'{uart} CreateFileBackend {path} true' for uart, path in backends.items()]
         for char in phase.rx:
-            lines += [f'{PORT[phase.source]} WriteChar 0x{char:02x}', advance('0.002')]
-        lines += [advance(phase.settled)]
+            lines += [f'{PORT[phase.source]} WriteChar 0x{char:02x}', advance(2)]
+        lines += [advance(settle)]
         lines += [f'{uart} CloseFileBackend {path}' for uart, path in backends.items()]
         lines += ['sysbus.sc8Peer Report', 'sysbus.gpioPortB FixtureReport']
         if phase == BOOT:
@@ -174,19 +203,43 @@ def verify_uart3(monitor):
     return registers
 
 
-def verify_wire(phase, local, ble):
-    expected = WIRE[phase.profile]
-    echo = b'air send\r\n'
-    if phase.source == 'local':
-        body = acceptance.command_body(fail, local, phase.name, base.PROMPT, command='air send')
-        fail(local == echo + AIR_SENT + base.PROMPT,
-             f'{phase.name}: missing local write acknowledgement or unexpected local output: {body!r}')
-        fail(ble == expected, f'{phase.name}: expected exactly one LF-terminated USART3 frame {expected!r}, got {ble!r}')
-    else:
-        fail(not local, f'{phase.name}: remote MSH output leaked to local USART1: {local!r}')
-        fail(ble == echo + expected + AIR_SENT + base.PROMPT,
-             f'{phase.name}: expected native echo, exact LF-terminated record, write acknowledgement, then prompt: {ble!r}')
-    return expected.decode('ascii')
+def verify_wire(phase, local, ble, *, needs_separator):
+    # Native MSH leaves a prompt/edit without a newline. The stream needs a
+    # single LF before an asynchronous record in that case, but no extra LF
+    # when the previous output already ended at a line boundary.
+    record = ble[1:] if needs_separator and ble.startswith(b'\n') else ble
+    match = re.fullmatch(rb'@AIR \{"v":2,"sequence":([1-9]\d*),"elapsed_ms":([1-9]\d*),'
+                         rb'"temp_centi":(?:-?\d+|null),"rh_centi":(?:\d+|null),"co2_ppm":(?:\d+|null)\}\n', record)
+    if local or match is None or needs_separator != ble.startswith(b'\n'):
+        raise ValueError(f'{phase.name}: expected one asynchronous UART3 v2 frame and no USART1 output: {local!r}, {ble!r}')
+    if phase.readings is None or phase.deadline is None or phase.until is None:
+        raise ValueError(f'{phase.name}: missing expected readings or telemetry timing')
+    seq, elapsed = map(int, match.groups())
+    temp, rh, co2 = WIRE_VALUES[phase.readings]
+    expected = dict(v=2, sequence=phase.sequence, elapsed_ms=elapsed, temp_centi=temp, rh_centi=rh, co2_ppm=co2)
+    fail(seq == phase.sequence and record == b'@AIR ' + json.dumps(expected, separators=(',', ':')).encode() + b'\n',
+         f'{phase.name}: wrong sequence or sensor values: {ble!r} != {expected!r}')
+    # AHT20 conversion includes its busy response and sleeps before completion.
+    fail(phase.deadline + 80 <= elapsed <= phase.until,
+         f'{phase.name}: elapsed_ms={elapsed} is not completion uptime for the {phase.deadline}ms deadline')
+    return expected
+
+
+def verify_status(name, phase, local, ble, enabled):
+    accepted, other = (local, ble) if phase.source == 'local' else (ble, local)
+    body = acceptance.command_body(fail, accepted, name, base.PROMPT, command=phase.rx[:-1].decode('ascii'))
+    state = 'enabled' if enabled else 'disabled'
+    fail(not other and body == f'air: BLE telemetry {state}\n',
+         f'{name}: wrong telemetry control reply or unexpected output on other route: {local!r}, {ble!r}')
+
+
+def verify_watch_text(label, output, *, cached_failure):
+    # No prompt until Ctrl+C; timestamp and values belong to the snapshot.
+    body = acceptance.command_body(fail, output, label, base.PROMPT,
+                                   command='air watch' if cached_failure else None, returns_to_prompt=False)
+    values, diagnostic = acceptance.DASHBOARDS['air-partial' if cached_failure else 'air-cold']
+    acceptance.verify_dashboard(fail, body, label, values, diagnostic,
+                                elapsed=f'elapsed 00:00:{15 if cached_failure else 20}')
 
 
 def verify(out, phases, padding):
@@ -197,25 +250,30 @@ def verify(out, phases, padding):
          'Missing or misordered SC8/AHT20 monitor reports; see monitor.log')
     sensor = {r[0]: r[1:] for r in sc8_rows}
     aht = {r[0]: r[1:] for r in aht_rows}
-    # Keep the primary RED on the air send behavior, not on an unregistered
-    # USART3 in the pre-feature ELF. Its boot and peer preflight still run.
-    results, native_edit = [], None
-    for phase in phases:
+    results, native_edit, fixture, timings = [], None, None, []
+    at_uart3_line_start = True
+    for phase, start, end, _settle in timeline(phases):
         name = phase.name
+        if phase.fixture:
+            fixture = phase.fixture
         local = uart_path(out, name, 'local').read_bytes()
         ble = uart_path(out, name, 'ble').read_bytes()
         result = {'name': name, 'usart1': uart_path(out, name, 'local').name,
-                  'usart3': uart_path(out, name, 'ble').name}
-        if phase.profile:
-            result['telemetry_line'] = verify_wire(phase, local, ble)
-            _aht, mode, frame = PROFILES[phase.profile]
-            result['sc8'] = sc8.verify_bus(name, sensor[name], sc8.REQUEST, sc8.SAMPLE if mode == 0 else '', (mode,))
-            fail(all(int(event['usart2_cr1'], 16) & 0x20 for event in result['sc8']['serial']),
-                 f'{name}: SC8 sample was not read via the official interrupt-mode UART')
-            result['aht20'] = acceptance.verify_aht_bus(fail, name, aht[name], (base.STATUS, base.TRIGGER, base.BUSY, frame))
+                  'usart3': uart_path(out, name, 'ble').name, 'guest_window_ms': [start, end]}
+        # Explicit checkpoints bracket the first five deadlines. Each of the
+        # two long lease checkpoints spans twelve muted periodic samples.
+        count = phase.sample_count if phase.sample_count is not None else int(phase.readings is not None)
+        fail(phase.readings in (None, fixture), f'{name}: test fixture and expected readings disagree')
+        result['sc8'] = sc8.verify_bus(name, sensor[name], '-'.join([sc8.REQUEST] * count),
+                                      '-'.join([sc8.SAMPLE] * count), (0,) * count)
+        fail(all(int(event['usart2_cr1'], 16) & 0x20 for event in result['sc8']['serial']),
+             f'{name}: SC8 sample was not read via the official interrupt-mode UART')
+        aht_events = (() if phase.readings is None else (base.STATUS, base.TRIGGER, base.BUSY, FIXTURES[phase.readings]))
+        result['aht20'] = acceptance.verify_aht_bus(fail, name, aht[name], aht_events * count)
+        if phase.sequence is not None:
+            result['telemetry'] = verify_wire(phase, local, ble, needs_separator=not at_uart3_line_start)
+            timings.append((phase.deadline, result['telemetry']['elapsed_ms']))
         else:
-            result['sc8'] = sc8.verify_bus(name, sensor[name], '', '', ())
-            result['aht20'] = acceptance.verify_aht_bus(fail, name, aht[name], ())
             if phase == BOOT:
                 acceptance.verify_standard_boot(sc8, out, sensor, aht)
                 fail(not ble, f'{name}: disabled UART3 leaked boot/prompt bytes: {ble!r}')
@@ -249,7 +307,7 @@ def verify(out, phases, padding):
                 fail(not local and previous + ble == native_edit,
                      f'{name}: UART3 edited command, raw ANSI or prompt differ from native USART1: {local!r}, {previous + ble!r}')
             elif name in ('remote-command-before-preemption', 'remote-partial-before-expiry'):
-                fail(not local and ble == AIR_SEND[:-1],
+                fail(not local and ble == AIR_STATUS[:-1],
                      f'{name}: expected raw BLE echo without dispatch for the partial command: {local!r}, {ble!r}')
             elif name == 'local-preempt-ble':
                 fail(local == b'\r\n' + base.PROMPT and not ble,
@@ -264,23 +322,59 @@ def verify(out, phases, padding):
                 body = acceptance.command_body(fail, ble, name, base.PROMPT, command='ble msh on')
                 fail(body.startswith('ble: arm from the local console only\n') and not local,
                      f'{name}: UART3 owner was not denied an extension: {local!r}, {ble!r}')
+            elif name in (REMOTE_AIR_PHASE, 'local-air-status-default', 'local-air-status-disabled'):
+                verify_status(name, phase, local, ble, enabled=name == REMOTE_AIR_PHASE)
+            elif name in ('local-air-enable', 'local-air-reenable', 'local-air-disable', 'local-air-disable-final'):
+                verify_status(name, phase, local, ble, enabled=phase.rx == b'air ble enable\r')
+            elif name == 'retired-air-send':
+                body = acceptance.command_body(fail, local, name, base.PROMPT, command='air send')
+                fail(not ble and body.startswith('air: unknown subcommand\n') and 'Usage: air' in body,
+                     f'{name}: old air send did not return usage on USART1 only: {local!r}, {ble!r}')
+            elif name in ('plain-air-on-demand', 'sensor-on-demand'):
+                fail(not ble, f'{name}: on-demand output leaked to UART3: {ble!r}')
+                body = acceptance.command_body(fail, local, name, base.PROMPT, command=phase.rx[:-1].decode())
+                if name == 'plain-air-on-demand':
+                    acceptance.verify_dashboard(fail, body, name)
+                else:
+                    acceptance.verify_sensor_table(fail, body, name, ('22.64', '24.51', '522'), None)
+            elif name == 'watch-initial':
+                fail(not ble and local.startswith(b'air watch\r\n'), f'{name}: wrong watch echo or UART3 output')
+                verify_watch_text(name, local, cached_failure=True)
+            elif name in ('watch-periodic-sample-muted', 'watch-after-deadline'):
+                fail(not ble, f'{name}: disabled telemetry leaked while watching: {ble!r}')
+                if name == 'watch-after-deadline':
+                    sample_output = uart_path(out, 'watch-periodic-sample-muted', 'local').read_bytes()
+                    verify_watch_text(name, sample_output + local, cached_failure=False)
+            elif name == 'watch-stop':
+                fail(not ble and local == b'air: watch stopped\r\n' + base.PROMPT,
+                     f'{name}: Ctrl+C did not stop watch and return the local prompt: {local!r}, {ble!r}')
+            elif name in ('before-first-deadline', 'first-snapshot-muted', 'enable-does-not-replay',
+                          'before-crc-failure', 'watch-before-next-deadline'):
+                fail(not local and not ble, f'{name}: unexpected serial output: {local!r}, {ble!r}')
             else:
                 raise ValueError(f'No assertion for phase {name}')
+        if ble:
+            at_uart3_line_start = ble.endswith(b'\n')
         results.append(result)
+    if timings:
+        offsets = [elapsed - deadline for deadline, elapsed in timings]
+        fail(max(offsets) - min(offsets) <= 40,
+             f'Periodic samples slipped off the fixed 5 s deadlines: {timings!r}')
     return results
 
 
 def run(args):
-    phases = ((BOOT, *TELEMETRY) if args.telemetry_only
-              else (BOOT, *DISABLED_SHELL, *TELEMETRY, *AUTHORIZED_SHELL))
-    command_path, wire_bytes, command_sha = None, AIR_SEND, None
+    phases = ((BOOT, *FIRST_MUTED_SAMPLE, *ENABLED_TELEMETRY, *WATCH_AND_RECOVERY) if args.telemetry_only
+              else (BOOT, *DISABLED_SHELL, *FIRST_MUTED_SAMPLE, *CLAIM_SHELL, *ENABLED_TELEMETRY,
+                    *PREEMPT_SHELL, *WATCH_AND_RECOVERY, *REVOKE_SHELL))
+    command_path, wire_bytes, command_sha = None, AIR_STATUS, None
     if args.remote_air_command_file:
         command_path = args.remote_air_command_file.resolve()
         with command_path.open('rb') as source:
-            wire_bytes = source.read(len(AIR_SEND) + 1)
-        fail(wire_bytes == AIR_SEND, f'{command_path}: expected exactly {AIR_SEND!r} (claim is separate)')
+            wire_bytes = source.read(len(AIR_STATUS) + 1)
+        fail(wire_bytes == AIR_STATUS, f'{command_path}: expected exactly {AIR_STATUS!r} (claim is separate)')
         command_sha = hashlib.sha256(wire_bytes).hexdigest()
-        phases = tuple(replace(phase, rx=wire_bytes) if phase.name in REMOTE_AIR_PHASES else phase for phase in phases)
+        phases = tuple(replace(phase, rx=wire_bytes) if phase.name == REMOTE_AIR_PHASE else phase for phase in phases)
     elf, renode = args.elf.resolve(), args.renode.resolve()
     fail(base.digest(elf) == args.expect_sha256, f'Unexpected ELF digest: {elf}')
     flash_kib, platform = PLATFORMS[args.profile]
@@ -303,7 +397,7 @@ def run(args):
     invocation = [str(renode), '--disable-gui', '--console', '--plain', '--hide-analyzers',
                   '--config', str(out / 'renode.config'), '-e', f'include {base.monitor_path(resc)}']
     if args.interactive:
-        print('In the Monitor: uart_connect sysbus.usart1. Run air send or ble msh on locally.\n'
+        print('In the Monitor: uart_connect sysbus.usart1. Run air ble enable or ble msh on locally.\n'
               'Escape twice returns to the Monitor; use uart_connect sysbus.usart3 and send Ctrl+] to claim.\n'
               'Escape twice and quit to exit Renode.', flush=True)
         subprocess.run(invocation, cwd=out, check=True)
@@ -318,7 +412,7 @@ def run(args):
     if command_path is not None:
         snapshot.write_bytes(wire_bytes)
         summary['remote_air_command'] = dict(source=str(command_path), snapshot=snapshot.name,
-                                             sha256=command_sha, injected_phases=sorted(REMOTE_AIR_PHASES))
+                                             sha256=command_sha, injected_phases=[REMOTE_AIR_PHASE])
     try:
         with (out / 'monitor.log').open('wb') as monitor:
             subprocess.run(invocation, cwd=out, stdin=subprocess.DEVNULL, stdout=monitor, stderr=subprocess.STDOUT,
@@ -348,10 +442,10 @@ def main():
     parser.add_argument('--out', type=Path, help='new evidence directory')
     parser.add_argument('--profile', choices=PLATFORMS, default='portable-64k')
     parser.add_argument('--remote-air-command-file', type=Path,
-                        help='original ESP FFE1 write payload, exactly air send followed by CR; claim is separate')
+                        help='original ESP FFE1 write payload, exactly air ble status followed by CR; claim is separate')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--interactive', action='store_true', help='open native Renode Monitor for uart_connect')
-    mode.add_argument('--telemetry-only', action='store_true', help='check local air send -> UART3 only; useful for historical RED without a USART3 driver')
+    mode.add_argument('--telemetry-only', action='store_true', help='check sampler, telemetry, and watch without remote shell lease tests')
     args = parser.parse_args()
     if args.remote_air_command_file and (args.interactive or args.telemetry_only):
         parser.error('--remote-air-command-file requires the full automated gate')

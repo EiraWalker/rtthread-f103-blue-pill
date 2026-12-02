@@ -12,6 +12,8 @@ Use the exact verified Standard candidate path and digest until promotion. Witho
 
 The 30 checkpoints retain boot, rated dashboards, `air sensor`, all 19 classification bands and the `Unavailable` legend, both help views, retirement of the three direct sensor commands and four `air --…` spellings, invalid arguments, and watch timing/cancellation. Added cases check the live `list device` table (two Sensor Devices, `swi2c1`, `uart1`, `uart2`, and `pin`; no CDC device) and SC8 resynchronization, truncated replies, and bad CRC. Each measurement asserts the actual USART2 bytes and PA2/PA3 9600 8N1 configuration, and the PB6/PB7 open-drain transactions, including receive ACKs and last-byte NACK. Non-measurement commands must leave both sensors idle.
 
+For a newly built non-BLE ELF with the periodic environment service, pass `--background-sampling --elf ELF --expect-sha256 SHA256`. The 31-checkpoint gate distinguishes scheduled sensor traffic from command-triggered traffic and verifies that `air watch` renders the cached first sample without requesting a new one. The historical image checked into `air/` does not use this option.
+
 To reproduce RED against the prior Nano dashboard ELF, export a copy. The first command assumes `tests/renode-air/out/previous-nano.elf` does not exist yet:
 
 ```sh
@@ -29,6 +31,8 @@ python tests/renode-air/check_handoff.py final --elf PATH --expect-sha256 HASH -
 ```
 
 Use fresh output directories. The historical `initial` image uses `air --watch` and `air --help`; exit `1` means the expected stuck watch was reproduced. Without the explicit `--elf` and `--expect-sha256` pair, `final` requires a promoted Standard ELF pinned by `air/image-verification.json`. Exit `0` means the watch relinquished input, stopped sampling, and FinSH accepted `air help`. The harness injects the guest RAM handoff flag and checks USART1; it does not emulate USB CDC.
+
+For a newly built non-BLE ELF, also pass `--background-sampling` to `check_handoff.py final`. The watch relinquishes input while the independent sampler continues silently. Use `--nm TOOLCHAIN/bin/arm-none-eabi-nm.exe` when the toolchain is external to the checkout.
 
 ## Interactive Windows session
 

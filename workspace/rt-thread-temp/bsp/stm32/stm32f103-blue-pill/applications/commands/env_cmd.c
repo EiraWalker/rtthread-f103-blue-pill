@@ -8,9 +8,9 @@
 #include "environment/env_service.h"
 #ifdef BSP_USING_DX32_PM1AT
 #include "dx32_ble.h"
+#include "environment/telemetry_service.h"
 #endif
 
-#define AIR_WATCH_INTERVAL_MS 5000
 #define CTRL_C 3
 #define AIR_PARTIAL_READING 1  /* Preserve the report without FinSH's negative-status footer. */
 #define AIR_SGR "\x1b[%s38;5;%um"
@@ -264,98 +264,78 @@ static void print_help(void)
 {
     rt_kprintf("Usage: air [sensor | classify | watch | help"
 #ifdef BSP_USING_DX32_PM1AT
-               " | send"
+               " | ble"
 #endif
                "]\n");
     rt_kprintf("  air           Show the indoor environment dashboard once\n");
     rt_kprintf("  air sensor    Show the sensor readings table without ratings\n");
     rt_kprintf("  air classify  Show rating thresholds without reading sensors\n");
-    rt_kprintf("  air watch     Sample every 5 seconds (elapsed); Ctrl+C to stop\n");
+    rt_kprintf("  air watch     Show new background samples; Ctrl+C to stop\n");
     rt_kprintf("  air help      Show this help\n");
 #ifdef BSP_USING_DX32_PM1AT
-    rt_kprintf("  air send      Send one fresh @AIR record over uart3\n");
+    rt_kprintf("  air ble enable|disable|status  Manage periodic BLE telemetry\n");
 #endif
 }
 
 static void watch(void)
 {
-    rt_tick_t last = rt_tick_get();
-    rt_uint64_t elapsed = 0;
-    const rt_tick_t interval = rt_tick_from_millisecond(AIR_WATCH_INTERVAL_MS);
+    uint32_t shown_sequence = 0;
+    rt_bool_t shown = RT_FALSE;
+    struct env_snapshot snapshot;
+
+    if (env_service_get_latest(&snapshot) != RT_EOK)
+        rt_kprintf("air: waiting for the first background sample\n");
 
     for (;;)
     {
-        unsigned int seconds;
-        struct env_sample sample;
-        char timestamp[24];
-        rt_tick_t started = rt_tick_get();
-        elapsed += (rt_tick_t)(started - last);
-        last = started;
-        seconds = (unsigned int)(elapsed / RT_TICK_PER_SECOND);
-        sample = env_sample_once();
-        rt_snprintf(timestamp, sizeof(timestamp), "elapsed %02u:%02u:%02u",
-                    seconds / 3600U, (seconds / 60U) % 60U, seconds % 60U);
-        print_readings(&sample, RT_FALSE, timestamp);
-        /* Each read is bounded. Poll between samples, without a second shell reader. */
-        do
-        {
 #if defined(BSP_USING_DX32_PM1AT)
-            if (bluepill_dx32_poll_handoff())
-                return;
-#elif defined(BSP_ST_USB_CDC) || defined(BSP_NANO_ST_USB_CDC)
-            /* FinSH owns the RX reset; let it resume after a transport change. */
-            if (bluepill_st_cdc_handoff_pending())
-                return;
-#endif
-            if (rt_hw_console_getchar() == CTRL_C)
-            {
-                rt_kprintf("air: watch stopped\n");
-                return;
-            }
-        } while ((rt_tick_t)(rt_tick_get() - started) < interval);
-#ifdef BSP_USING_DX32_PM1AT
-        /* The last getchar may have set a handoff exactly at the deadline. */
         if (bluepill_dx32_poll_handoff())
             return;
+#elif defined(BSP_ST_USB_CDC) || defined(BSP_NANO_ST_USB_CDC)
+        /* FinSH owns the RX reset; let it resume after a transport change. */
+        if (bluepill_st_cdc_handoff_pending())
+            return;
 #endif
+        if (rt_hw_console_getchar() == CTRL_C)
+        {
+            rt_kprintf("air: watch stopped\n");
+            return;
+        }
+        if (env_service_get_latest(&snapshot) == RT_EOK &&
+            (!shown || shown_sequence != snapshot.sequence))
+        {
+            uint64_t seconds = snapshot.elapsed_ms / 1000U;
+            char timestamp[32];
+
+            rt_snprintf(timestamp, sizeof(timestamp), "elapsed %02u:%02u:%02u",
+                        (unsigned int)(seconds / 3600U), (unsigned int)(seconds / 60U % 60U),
+                        (unsigned int)(seconds % 60U));
+            shown = RT_TRUE;
+            shown_sequence = snapshot.sequence;
+            print_readings(&snapshot.sample, RT_FALSE, timestamp);
+        }
     }
 }
 
 #ifdef BSP_USING_DX32_PM1AT
-static int send_sample(void)
+static int manage_ble(const char *operation)
 {
-    char temp[12] = "null", rh[11] = "null", co2[11] = "null";
-    char record[96]; /* three maximum-width 32-bit numbers and JSON syntax */
-    struct env_sample sample;
-    int size;
+    rt_err_t result = RT_EOK;
 
-    if (!bluepill_dx32_ready())
+    if (rt_strcmp(operation, "enable") == 0)
+        result = telemetry_service_set_enabled(RT_TRUE);
+    else if (rt_strcmp(operation, "disable") == 0)
+        result = telemetry_service_set_enabled(RT_FALSE);
+    else if (rt_strcmp(operation, "status") != 0)
     {
-        rt_kprintf("air: uart3 unavailable\n");
-        return -RT_ENOSYS;
-    }
-    sample = env_sample_once();
-    if (sample.aht20_error == RT_NULL)
-    {
-        rt_snprintf(temp, sizeof(temp), "%d", sample.climate.temp_centi);
-        rt_snprintf(rh, sizeof(rh), "%u", sample.climate.rh_centi);
-    }
-    if (sample.sc8_error == RT_NULL)
-        rt_snprintf(co2, sizeof(co2), "%u", sample.co2_ppm);
-    size = rt_snprintf(record, sizeof(record),
-                       "@AIR {\"v\":1,\"temp_centi\":%s,\"rh_centi\":%s,\"co2_ppm\":%s}\n",
-                       temp, rh, co2);
-    if (size <= 0 || size >= (int)sizeof(record))
+        rt_kprintf("Usage: air ble enable|disable|status\n");
         return -RT_EINVAL;
-    if (!bluepill_dx32_msh_can_publish())
-        return -RT_EPERM;
-    if (bluepill_dx32_write_record(record, size) != RT_EOK)
-    {
-        rt_kprintf("air: uart3 write failed\n");
-        return -RT_EIO;
     }
-    rt_kprintf("air: uart3 write complete (no BLE delivery ACK)\n");
-    return sample.aht20_error || sample.sc8_error ? AIR_PARTIAL_READING : RT_EOK;
+    if (result != RT_EOK)
+        rt_kprintf("air: BLE telemetry unavailable\n");
+    else
+        rt_kprintf("air: BLE telemetry %s\n", telemetry_service_is_enabled() ? "enabled" : "disabled");
+    return result;
 }
 #endif
 
@@ -374,8 +354,8 @@ static int air(int argc, char **argv)
     else if (argc == 2 && rt_strcmp(argv[1], "help") == 0)
         print_help();
 #ifdef BSP_USING_DX32_PM1AT
-    else if (argc == 2 && rt_strcmp(argv[1], "send") == 0)
-        return send_sample();
+    else if (argc == 3 && rt_strcmp(argv[1], "ble") == 0)
+        return manage_ble(argv[2]);
 #endif
     else
     {

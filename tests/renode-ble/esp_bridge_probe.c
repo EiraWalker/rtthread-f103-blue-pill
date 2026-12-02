@@ -19,7 +19,7 @@ static void connect_and_subscribe(void)
     const struct ble_gatt_chr rx = {13, 14, BLE_GATT_CHR_PROP_NOTIFY, BLE_UUID16_INIT(0xffe2)};
     const struct ble_gatt_chr next = {17, 18, 0, BLE_UUID16_INIT(0x2a00)};
     const struct ble_gatt_dsc cccd = {15, BLE_UUID16_INIT(0x2902)};
-    struct ble_gatt_attr attr = {15};
+    struct ble_gatt_attr attr = {.handle = 15};
     struct ble_gap_event connection = {.type = BLE_GAP_EVENT_CONNECT,
                                        .connect = {.status = 0, .conn_handle = 7}};
 
@@ -115,10 +115,13 @@ int main(int argc, char **argv)
     assert(_setmode(_fileno(stdout), _O_BINARY) >= 0);
 #endif
     assert(argc == 2 || argc == 3);
+    /* Exercise the fixture's startup path first; newer versions deliberately
+     * fail the first timer allocation before enabling successful connects. */
+    address_lease_cancel();
     connect_and_subscribe();
     if (!strcmp(argv[1], "request")) {
         auto_respond = true;
-        transmit(argc == 3 ? argv[2] : "air send\r");
+        transmit(argc == 3 ? argv[2] : "air ble status\r");
         assert(write_count > 0);
         assert(fwrite(output, 1, output_len, stdout) == output_len);
     } else {

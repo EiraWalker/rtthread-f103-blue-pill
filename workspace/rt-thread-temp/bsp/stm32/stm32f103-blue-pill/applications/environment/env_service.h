@@ -9,15 +9,34 @@
 #ifndef __BLUE_PILL_ENV_SERVICE_H__
 #define __BLUE_PILL_ENV_SERVICE_H__
 
-#include "drivers/aht20.h"
+#include <stdint.h>
+#include <rtthread.h>
 
 struct env_sample
 {
-    struct aht20_reading climate;
+    struct
+    {
+        int temp_centi;
+        unsigned int rh_centi;
+    } climate;
     unsigned int co2_ppm;
     const char *aht20_error;
     const char *sc8_error;
 };
+
+struct env_snapshot
+{
+    struct env_sample sample;
+    uint64_t elapsed_ms; /* Service uptime at sample completion. */
+    uint32_t sequence;   /* Starts at one and wraps naturally. */
+};
+
+int env_service_init(void);
+/* Thread context only. Returns -RT_EEMPTY until the first sample completes. */
+rt_err_t env_service_get_latest(struct env_snapshot *out);
+
+/* Single-consumer notification; multiple updates can coalesce. */
+rt_err_t env_service_wait_update(void);
 
 /* Take one fresh reading from each sensor, even if the other fails. A value is
  * valid only when that sensor's error is NULL. Drivers serialize their transactions. */

@@ -66,6 +66,11 @@ static rt_bool_t ble_expired(void)
     return (rt_tick_t)(rt_tick_get() - armed_at) >= BLE_MSH_WINDOW_SECONDS * RT_TICK_PER_SECOND;
 }
 
+static rt_bool_t ble_shell_tx_allowed(void)
+{
+    return ble_state == BLE_OWNED && !ble_expired() && !bluepill_st_cdc_handoff_pending();
+}
+
 static void close_ble(void)
 {
     if (ble_state == BLE_OWNED)
@@ -203,12 +208,6 @@ rt_bool_t bluepill_dx32_poll_handoff(void)
     return pending;
 }
 
-rt_bool_t bluepill_dx32_msh_can_publish(void)
-{
-    /* Local air send is telemetry-only and does not need an MSH lease. */
-    return ble_state != BLE_OWNED || !bluepill_dx32_poll_handoff();
-}
-
 /* Hardware exception state also covers faults outside RT-Thread's IRQ accounting. */
 static rt_bool_t in_shell_thread(void)
 {
@@ -313,8 +312,7 @@ void rt_hw_console_output(const char *str)
     {
         if (ble_state == BLE_OWNED)
         {
-            if (!ble_expired() && !bluepill_st_cdc_handoff_pending())
-                bluepill_dx32_console_write(str);
+            bluepill_dx32_console_write(str, ble_shell_tx_allowed);
             return;
         }
         if (console_rx_reset == FINSH_CONSOLE_RESET_HISTORY)

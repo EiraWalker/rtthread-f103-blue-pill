@@ -80,7 +80,7 @@ def flash_padding(elf, *, flash_kib=64):
     return padding
 
 
-def run(elf, out, renode, interactive, fixture, expected_sha, live_uart=False):
+def run(elf, out, renode, interactive, fixture, expected_sha, live_uart=False, background=False):
     from acceptance import release_script, verify
 
     sc8.fail(elf.is_file(), f'ELF missing: {elf}')
@@ -117,9 +117,10 @@ def run(elf, out, renode, interactive, fixture, expected_sha, live_uart=False):
     inputs = (Path(__file__), HERE / 'acceptance.py', SC8_RUNNER, sc8.OLD / 'run_tests.py',
               sc8.OLD / 'blue-pill.repl', sc8.REPL, *sc8.MODELS)
     input_hashes = {p: base.digest(p) for p in inputs}
-    resc.write_text('\n'.join(release_script(sc8, elf, out, fixture_commands)) + '\n', encoding='utf-8')
+    resc.write_text('\n'.join(release_script(sc8, elf, out, fixture_commands, background)) + '\n', encoding='utf-8')
     args += ['--disable-gui', '--hide-analyzers', '-e', include + '; quit']
-    summary = {'gate': 'air-release', 'renode': version, 'monitor_command': args, 'elf_zero_fill_spill': padding,
+    summary = {'gate': 'air-release', 'background_sampling': background,
+               'renode': version, 'monitor_command': args, 'elf_zero_fill_spill': padding,
                'elf': str(elf), 'elf_sha256': elf_hash,
                'input_sha256': {p.relative_to(base.ROOT).as_posix(): sha for p, sha in input_hashes.items()}}
     try:
@@ -128,7 +129,7 @@ def run(elf, out, renode, interactive, fixture, expected_sha, live_uart=False):
                            timeout=300, check=True)
         sc8.fail(base.digest(elf) == elf_hash and all(base.digest(path) == sha for path, sha in input_hashes.items()),
                  'ELF or simulator inputs changed while running')
-        results = verify(sc8, out, padding)
+        results = verify(sc8, out, padding, background)
         summary.update(verdict='PASS', tests_passed=len(results), cases=results)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         summary.update(verdict='FAIL', reason=str(exc))
@@ -158,6 +159,7 @@ def main():
     parser.add_argument('--expect-sha256', help='reject an unexpected ELF before launch')
     parser.add_argument('--interactive', action='store_true', help='open the Renode Monitor for uart_connect sysbus.usart1')
     parser.add_argument('--live-uart', action='store_true', help='also open a separate USART1 analyzer for debugging')
+    parser.add_argument('--background-sampling', action='store_true', help='expect periodic snapshots rather than historical watch-triggered reads')
     parser.add_argument('--fixture', choices=FIXTURES, help='interactive fixture (default: ready)')
     args = parser.parse_args()
     if args.fixture and not args.interactive:
@@ -166,7 +168,7 @@ def main():
         parser.error('--live-uart requires --interactive')
     try:
         run(args.elf.resolve(), args.out.resolve() if args.out else None, args.renode.resolve(),
-            args.interactive, args.fixture or 'ready', args.expect_sha256, args.live_uart)
+            args.interactive, args.fixture or 'ready', args.expect_sha256, args.live_uart, args.background_sampling)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f'FAIL: {exc}', file=sys.stderr)
         return 1
