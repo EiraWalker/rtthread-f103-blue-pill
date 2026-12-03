@@ -53,62 +53,6 @@ npm run cap:sync       # build, then copy dist/ and plugins into android/
 npm run cap:open       # open the Android project in Android Studio
 npm run cap:run        # build and install on a connected device
 ```
-
-## BLE contract the client must implement later
-
-[BPM1 v1](../BLE-AUTH.md) is the normative specification for the current
-firmware. The following describes planned client requirements, not features
-implemented by this development-environment scaffold.
-
-- Service `0000ffe0-0000-1000-8000-00805f9b34fb`; central writes to
-  `0000ffe1-0000-1000-8000-00805f9b34fb` and subscribes to notifications from
-  `0000ffe2-0000-1000-8000-00805f9b34fb`. Both characteristics carry byte
-  streams, not records. Select the intended device and verify its authenticated
-  identity; a shared service UUID is not a device identity.
-- Provision a unique 32-byte PSK using the trusted local USB CDC or UART1
-  console (`ble key set`, then the hidden prompt), and enable remote MSH with
-  `ble msh enable`. Never send the PSK itself over BLE or place it in source,
-  build assets, URLs or logs. The old `ble msh on` / `0x1D` (Ctrl+]) arm/claim
-  mechanism is obsolete and must not be implemented.
-- Subscribe to FFE2 before sending HELLO. Complete the BPM1
-  HELLO → CHALLENGE → PROOF → DONE handshake, verify the server proof and DONE,
-  check the expected authenticated 12-byte UID when bound to a device, and
-  derive separate C2S and S2C keys using HKDF-SHA256 as specified in
-  BLE-AUTH.md. Wait for the authenticated native MSH prompt before sending
-  commands. GATT connection alone does not grant Shell access.
-- Shell input/output must use BPM1 DATA frames (`0x10` C2S, `0x11` S2C),
-  with exact per-direction sequence numbers and a 16-byte truncated HMAC-SHA256
-  tag. Validate complete frames (header, length, direction, state, sequence and
-  tag) before delivering payloads to the terminal. Payloads are 1–64 bytes;
-  complete frames are at most 93 bytes. BPM1 authenticates traffic but does
-  not encrypt it. Use the reference Python client and existing protocol test
-  vectors for interoperability checks, not as an additional runtime dependency.
-- FFE2 may also carry independent, unauthenticated `@AIR ` v2 JSON telemetry.
-  Demultiplex only at record boundaries: consume an entire binary BPM1 packet
-  by its declared length or a bounded LF-terminated telemetry line. Records
-  can be fragmented or coalesced across notifications, but their bytes do not
-  interleave. Never scan inside binary payloads or tags for telemetry markers;
-  telemetry must not be treated as authenticated Shell output.
-- Serialize and pace GATT writes; use conservative 20-byte chunks unless a
-  larger safe size is established. The module UART has no flow control. Clear
-  partial frames, pending writes and session keys when the connection ends;
-  isolate callbacks from obsolete connection generations.
-- The firmware owns the authenticated session inactivity policy. Do not add
-  a separate five-minute client inactivity timer. Retain bounded connection,
-  write and handshake deadlines. This branch's BLE-AUTH.md still documents
-  RX-only idle expiry; the bidirectional firmware timeout change must be
-  integrated separately before relying on long-running TX-only `air watch`.
-  Session revocation may leave GATT connected: do not equate link state with
-  authorization. No authenticated CLOSE control frame is specified in BPM1 v1;
-  future session-close notifications and software UID provisioning are separate
-  work (issues [#1](https://github.com/EiraWalker/rtthread-f103-blue-pill/issues/1) and
-  [#2](https://github.com/EiraWalker/rtthread-f103-blue-pill/issues/2)).
-
-Web Bluetooth works in desktop Chrome/Edge and Android Chrome over HTTPS or
-localhost; it cannot filter by MAC address, so the device chooser lists nearby
-devices. iOS/Safari has no Web Bluetooth — the native path uses
-`@capacitor-community/bluetooth-le`.
-
 ## Android toolchain status on this machine
 
 Verified with real runs, not assumed:
