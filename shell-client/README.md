@@ -2,6 +2,8 @@
 
 One TypeScript/xterm.js client for Web and Android. It starts in `local />` without hardware, connects to the Blue Pill over authenticated BPM1 BLE, or opens USB CDC and USB-UART as raw serial streams. The Python client remains a protocol reference and fallback.
 
+Web and Android share the dark [Campbell palette from Windows Terminal](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/color-schemes), including all 16 ANSI colors. The terminal prefers the locally installed `Maple Mono Normal NF CN`; where unavailable, it uses the next installed monospace font without downloading one. Android's launch screen and system bars use the same dark background.
+
 The current device-side shell contract is [BLE-AUTH.md](../BLE-AUTH.md)
 (BPM1, version 1 of Blue Pill Messaging Protocol: PSK authentication and authenticated data frames). See
 [BLE-INTEROP.md](../BLE-INTEROP.md) for the `@AIR` v2 telemetry schema; its
