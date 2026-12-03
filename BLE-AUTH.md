@@ -10,6 +10,12 @@ This is for the independently verified 128 KiB Blue Pill build. It replaces the 
 
 After a timeout or Ctrl+C during hidden input, press Enter on the same console before issuing another command. The firmware discards through the end of that input line, even if the remainder arrives late or the other trusted console takes over. At command admission FinSH rechecks the owner generation before adding the line to history or dispatching it.
 
+## Windows BLE client
+
+Install Bleak with `python -m pip install bleak`, then run `python tools/bluepill_ble_shell.py --address XX:XX:XX:XX:XX:XX` with your module's BLE address. Alternatively, put just the address on one line in `tools/bluepill_ble_shell.address` (not tracked) and omit `--address`. Enter the PSK only at the hidden prompt.
+
+The client matches the exact address, not the device name or the shared FFE0 UUID. It listens continuously for up to 60 seconds by default and connects as soon as it sees the target. Use `--scan-timeout 90` if the module takes longer to become visible after a disconnect. If another client is still connected, disconnect it first. This setting only affects discovery, not GATT connection or authentication timeouts.
+
 ## Wire format
 
 All lengths and integer fields are **big-endian**, except the UID representation described below. All sizes are bytes. The common header is `B7 | 01 | TYPE:u8 | BODY_LEN:u16`, where `BODY_LEN` includes the tag if present. Accepted packet size is at most **93 bytes**. GATT/serial reads and notifications can split packets at any offset; buffer exact lengths. There are no text separators inside binary MSH packets.

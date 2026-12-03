@@ -19,6 +19,10 @@
 !/packages.Kconfig
 !/packages.SConscript
 !/tests/
+!/tools/
+/tools/*
+!/tools/bluepill_ble_shell.py
+!/tools/test_bluepill_ble_shell_scan.py
 !/air/
 !/aht20-one-shot/
 !/co2-aht20/
