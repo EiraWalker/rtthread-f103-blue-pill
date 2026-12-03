@@ -8,6 +8,7 @@ const WRITE = '0000ffe1-0000-1000-8000-00805f9b34fb';
 const NOTIFY = '0000ffe2-0000-1000-8000-00805f9b34fb';
 const CHUNK = 20;
 const PACE_MS = 3;
+const WEB_GATT_RETRY_MS = [400, 1_200, 2_800] as const;
 const NATIVE_IO_TIMEOUT_MS = 3_000;
 const NATIVE_DISCONNECT_RETRY_TIMEOUT_MS = 12_000;
 const acquire = exclusiveBackend('Bluetooth LE');
@@ -64,7 +65,10 @@ export async function openWebBle(): Promise<Transport> {
   let rx: BluetoothRemoteGATTCharacteristic | undefined;
   let setup: Promise<void> = Promise.resolve();
   let setupDone = false;
-  const disconnected = () => link.fail(new Error('Bluetooth LE device disconnected'));
+  let subscriptionStarted = false;
+  const disconnected = () => {
+    if (subscriptionStarted) link.fail(new Error('Bluetooth LE device disconnected'));
+  };
   const receive = () => {
     const value = rx?.value;
     if (value) link.receive(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
@@ -88,18 +92,34 @@ export async function openWebBle(): Promise<Transport> {
 
   device.addEventListener('gattserverdisconnected', disconnected);
   setup = (async () => {
-    const server = await gatt.connect();
-    link.ensureOpen();
-    const service = await server.getPrimaryService(SERVICE);
-    link.ensureOpen();
-    tx = await service.getCharacteristic(WRITE);
-    link.ensureOpen();
-    rx = await service.getCharacteristic(NOTIFY);
-    link.ensureOpen();
-    if (!tx.properties.write && !tx.properties.writeWithoutResponse) throw new Error('FFE1 does not accept writes');
-    if (!rx.properties.notify && !rx.properties.indicate) throw new Error('FFE2 does not support notifications');
-    rx.addEventListener('characteristicvaluechanged', receive);
-    await rx.startNotifications();
+    for (let attempt = 0; ; attempt++) {
+      link.ensureOpen();
+      try {
+        const server = await gatt.connect();
+        link.ensureOpen();
+        const service = await server.getPrimaryService(SERVICE);
+        link.ensureOpen();
+        tx = await service.getCharacteristic(WRITE);
+        link.ensureOpen();
+        rx = await service.getCharacteristic(NOTIFY);
+        link.ensureOpen();
+        if (!tx.properties.write && !tx.properties.writeWithoutResponse) throw new Error('FFE1 does not accept writes');
+        if (!rx.properties.notify && !rx.properties.indicate) throw new Error('FFE2 does not support notifications');
+        subscriptionStarted = true;
+        rx.addEventListener('characteristicvaluechanged', receive);
+        await rx.startNotifications();
+        return;
+      } catch (cause) {
+        const backoff = WEB_GATT_RETRY_MS[attempt];
+        // Windows may still be tearing down the last link when the selected
+        // device reappears. Retry only discovery on that exact device, before
+        // subscribing can enqueue any bytes; never retry a BPM1 failure here.
+        if (subscriptionStarted || backoff === undefined || !(cause instanceof DOMException && cause.name === 'NetworkError')) throw cause;
+        link.ensureOpen();
+        gatt.disconnect();
+        await new Promise<void>((resolve) => setTimeout(resolve, backoff));
+      }
+    }
   })().finally(() => { setupDone = true; });
   try {
     await deadline(setup, 18_000, 'Connect to Web Bluetooth device');

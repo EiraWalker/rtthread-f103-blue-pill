@@ -1,13 +1,9 @@
-const VERSION = 1;
-const KDF = 'PBKDF2-SHA256';
-const CIPHER = 'AES-256-GCM';
-const DEFAULT_ITERATIONS = 600_000;
-const MAX_ITERATIONS = 1_200_000;
-const SALT_BYTES = 16;
+const VERSION = 2;
 const IV_BYTES = 12;
 const TAG_BITS = 128;
 const PSK_BYTES = 32;
-const DB_NAME = 'shell-client-credentials';
+// Keep the former password-encrypted database intact and do not open it.
+const DB_NAME = 'shell-client-credentials-v2';
 const DB_SCHEMA_VERSION = 1;
 const OBJECT_STORE = 'credentials';
 const encoder = new TextEncoder();
@@ -21,10 +17,7 @@ export interface CredentialMetadata {
 
 export interface CredentialRecord extends CredentialMetadata {
   version: typeof VERSION;
-  kdf: typeof KDF;
-  cipher: typeof CIPHER;
-  iterations: number;
-  salt: Bytes;
+  key: CryptoKey;
   iv: Bytes;
   ciphertext: Bytes;
 }
@@ -44,13 +37,6 @@ function validName(name: unknown): name is string {
 
 function checkName(name: string): void {
   if (!validName(name)) throw new Error('Invalid credential name.');
-}
-
-function checkPassword(password: string): void {
-  if (typeof password !== 'string' || password.length === 0 || password.length > 1024 ||
-      /[\ud800-\udfff]/u.test(password)) {
-    throw new Error('Invalid unlock password.');
-  }
 }
 
 function isHex(value: unknown, length: number): value is string {
@@ -84,22 +70,21 @@ function sizedBytes(value: unknown, length: number): value is Bytes {
 function isRecord(value: unknown): value is CredentialRecord {
   if (typeof value !== 'object' || value === null) return false;
   const record = value as Partial<CredentialRecord>;
-  const { uid, iterations } = record;
-  return validName(record.name) && (uid === undefined || (isHex(uid, 24) && uid === uid.toLowerCase())) &&
-    record.version === VERSION && record.kdf === KDF && record.cipher === CIPHER &&
-    typeof iterations === 'number' && Number.isInteger(iterations) &&
-    iterations >= DEFAULT_ITERATIONS && iterations <= MAX_ITERATIONS &&
-    sizedBytes(record.salt, SALT_BYTES) && sizedBytes(record.iv, IV_BYTES) &&
+  const { uid, key } = record;
+  return validName(record.name) && (uid === undefined || (isHex(uid, 24) && uid === uid.toLowerCase() && !/^0{24}$/.test(uid))) &&
+    record.version === VERSION && typeof CryptoKey !== 'undefined' && key instanceof CryptoKey &&
+    key.type === 'secret' && !key.extractable && key.algorithm.name === 'AES-GCM' &&
+    (key.algorithm as AesKeyAlgorithm).length === 256 &&
+    key.usages.length === 2 && key.usages.includes('encrypt') && key.usages.includes('decrypt') &&
+    sizedBytes(record.iv, IV_BYTES) &&
     sizedBytes(record.ciphertext, PSK_BYTES + TAG_BITS / 8);
 }
 
 type RecordHeader = Omit<CredentialRecord, 'ciphertext'>;
 
 function gcmParams(record: RecordHeader): AesGcmParams {
-  // V1 AAD: a UTF-8 JSON tuple with fixed order and an explicit marker for absent UID.
   const additionalData = encoder.encode(JSON.stringify([
-    DB_NAME, record.version, record.name, record.uid ?? null, record.kdf, record.iterations,
-    record.cipher, [...record.salt], [...record.iv],
+    DB_NAME, record.version, record.name, record.uid ?? null,
   ]));
   return { name: 'AES-GCM', iv: record.iv, additionalData, tagLength: TAG_BITS };
 }
@@ -110,40 +95,23 @@ function requireCrypto(): Crypto {
   return crypto;
 }
 
-async function deriveKey(subtle: SubtleCrypto, password: string, record: RecordHeader, usage: KeyUsage): Promise<CryptoKey> {
-  const passwordBytes = encoder.encode(password);
-  let seed: CryptoKey;
-  try {
-    seed = await subtle.importKey('raw', passwordBytes, 'PBKDF2', false, ['deriveKey']);
-  } finally {
-    passwordBytes.fill(0);
-  }
-  return subtle.deriveKey(
-    { name: 'PBKDF2', hash: 'SHA-256', salt: record.salt, iterations: record.iterations },
-    seed, { name: 'AES-GCM', length: 256 }, false, [usage],
-  );
-}
-
-async function encrypt(metadata: CredentialMetadata, psk: Bytes, password: string): Promise<CredentialRecord> {
+async function encrypt(metadata: CredentialMetadata, psk: Bytes): Promise<CredentialRecord> {
   const crypto = requireCrypto();
   const header: RecordHeader = {
-    ...metadata, version: VERSION, kdf: KDF, cipher: CIPHER, iterations: DEFAULT_ITERATIONS,
-    salt: crypto.getRandomValues(new Uint8Array(SALT_BYTES)),
+    ...metadata, version: VERSION,
+    key: await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']),
     iv: crypto.getRandomValues(new Uint8Array(IV_BYTES)),
   };
-  const key = await deriveKey(crypto.subtle, password, header, 'encrypt');
-  const ciphertext = new Uint8Array(await crypto.subtle.encrypt(gcmParams(header), key, psk));
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt(gcmParams(header), header.key, psk));
   return { ...header, ciphertext };
 }
 
-async function decrypt(record: CredentialRecord, password: string): Promise<Bytes> {
-  checkPassword(password);
+async function decrypt(record: CredentialRecord): Promise<Bytes> {
   const { subtle } = requireCrypto();
-  const key = await deriveKey(subtle, password, record, 'decrypt');
   try {
-    return new Uint8Array(await subtle.decrypt(gcmParams(record), key, record.ciphertext));
+    return new Uint8Array(await subtle.decrypt(gcmParams(record), record.key, record.ciphertext));
   } catch {
-    throw new Error('Wrong password or damaged credential.');
+    throw new Error('Damaged credential.');
   }
 }
 
@@ -152,9 +120,9 @@ function sameBytes(left: Bytes, right: Bytes): boolean {
 }
 
 function sameRecord(before: CredentialRecord, current: unknown): boolean {
+  // IndexedDB clones CryptoKeys. Each app write seals with a fresh key and IV;
+  // compare the sealed bytes, not the identity of the cloned key object.
   return isRecord(current) && before.name === current.name && before.uid === current.uid &&
-    before.version === current.version && before.kdf === current.kdf && before.cipher === current.cipher &&
-    before.iterations === current.iterations && sameBytes(before.salt, current.salt) &&
     sameBytes(before.iv, current.iv) && sameBytes(before.ciphertext, current.ciphertext);
 }
 
@@ -266,13 +234,13 @@ export class Credentials {
     if (record === undefined) throw new Error('Credential not found.');
     if (!isRecord(record) || record.name !== name) throw new Error('Invalid or unsupported credential format.');
     // Keep operation metadata and the conditional-write baseline stable across crypto awaits.
-    return { ...record, salt: record.salt.slice(), iv: record.iv.slice(), ciphertext: record.ciphertext.slice() };
+    return { ...record, iv: record.iv.slice(), ciphertext: record.ciphertext.slice() };
   }
 
-  async #add(metadata: CredentialMetadata, psk: Bytes, password: string): Promise<void> {
+  async #add(metadata: CredentialMetadata, psk: Bytes): Promise<void> {
     let record: CredentialRecord;
     try {
-      record = await encrypt(metadata, psk, password);
+      record = await encrypt(metadata, psk);
     } finally {
       psk.fill(0);
     }
@@ -285,30 +253,28 @@ export class Credentials {
     }
   }
 
-  async generate(name: string, password: string, uid?: string): Promise<void> {
+  async generate(name: string, uid?: string): Promise<void> {
     checkName(name);
-    checkPassword(password);
     const metadata = metadataOf({ name, uid: canonicalUid(uid) });
     const psk = requireCrypto().getRandomValues(new Uint8Array(PSK_BYTES));
-    await this.#add(metadata, psk, password);
+    await this.#add(metadata, psk);
   }
 
-  async import(name: string, pskHex: string, password: string, uid?: string): Promise<void> {
+  async import(name: string, pskHex: string, uid?: string): Promise<void> {
     checkName(name);
-    checkPassword(password);
     const metadata = metadataOf({ name, uid: canonicalUid(uid) });
-    await this.#add(metadata, decodePsk(pskHex), password);
+    await this.#add(metadata, decodePsk(pskHex));
   }
 
-  async replace(name: string, pskHex: string, password: string, uid?: string): Promise<void> {
+  async replace(name: string, pskHex: string, uid?: string): Promise<void> {
     const newUid = canonicalUid(uid);
     const psk = decodePsk(pskHex);
     let before: CredentialRecord;
     let after: CredentialRecord;
     try {
       before = await this.#get(name);
-      (await decrypt(before, password)).fill(0);
-      after = await encrypt(metadataOf({ name, uid: newUid ?? before.uid }), psk, password);
+      (await decrypt(before)).fill(0);
+      after = await encrypt(metadataOf({ name, uid: newUid ?? before.uid }), psk);
     } finally {
       psk.fill(0);
     }
@@ -316,34 +282,20 @@ export class Credentials {
   }
 
   /** The returned PSK belongs to the caller, who should clear it when no longer needed. */
-  async unlock(name: string, password: string): Promise<{ psk: Uint8Array; uid?: string }> {
+  async load(name: string): Promise<{ psk: Uint8Array; uid?: string }> {
     const record = await this.#get(name);
-    const psk = await decrypt(record, password);
+    const psk = await decrypt(record);
     return record.uid === undefined ? { psk } : { psk, uid: record.uid };
   }
 
-  async changePassword(name: string, oldPassword: string, newPassword: string): Promise<void> {
-    checkPassword(newPassword);
-    const before = await this.#get(name);
-    const psk = await decrypt(before, oldPassword);
-    let after: CredentialRecord;
-    try {
-      after = await encrypt(metadataOf(before), psk, newPassword);
-    } finally {
-      psk.fill(0);
-    }
-    await this.#save(before, after);
-  }
-
-  /** Metadata for display only; use the authenticated UID returned by unlock for device binding. */
+  /** Display only; load authenticates the metadata before it can be used for binding. */
   async list(): Promise<CredentialMetadata[]> {
     return (await this.#store.list()).filter(isRecord).map(metadataOf)
       .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   }
 
-  async delete(name: string, password: string): Promise<void> {
+  async delete(name: string): Promise<void> {
     const before = await this.#get(name);
-    (await decrypt(before, password)).fill(0);
     await this.#save(before);
   }
 }

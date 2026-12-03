@@ -28,12 +28,87 @@ function fixture(withoutResponse = true) {
   const device = Object.assign(new EventTarget(), { id: 'ble-id', name: 'DX32', gatt });
   const requestDevice = vi.fn(async () => device);
   vi.stubGlobal('navigator', { bluetooth: { requestDevice } });
-  return { withResponse, noResponse, requestDevice, notify, device, gatt, getCharacteristic };
+  return { withResponse, noResponse, requestDevice, notify, device, gatt, getCharacteristic, input };
 }
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('Web BLE', () => {
+  it('retries a transient GATT setup failure on the same selected device without reopening the picker', async () => {
+    vi.useFakeTimers();
+    const target = fixture();
+    target.gatt.connect.mockRejectedValueOnce(new DOMException('Connection attempt failed.', 'NetworkError'));
+    target.gatt.getPrimaryService.mockImplementationOnce(async () => {
+      target.device.dispatchEvent(new Event('gattserverdisconnected'));
+      throw new DOMException('GATT Server is disconnected. Cannot retrieve services.', 'NetworkError');
+    });
+    const opening = openWebBle();
+    void opening.catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(target.gatt.disconnect).toHaveBeenCalledTimes(1);
+    await expect(openWebBle()).rejects.toThrow('already opening, open, or still closing');
+    expect(target.requestDevice).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const link = await opening;
+    try {
+      expect(target.requestDevice).toHaveBeenCalledTimes(1);
+      expect(target.gatt.connect).toHaveBeenCalledTimes(3);
+      expect(target.gatt.disconnect).toHaveBeenCalledTimes(2);
+      expect(target.getCharacteristic.mock.calls).toEqual([[txId], [rxId]]);
+    } finally { await link.close(); }
+  });
+
+  it('bounds retries, releases the failed lease, and does not retry missing services', async () => {
+    vi.useFakeTimers();
+    const target = fixture();
+    const unreachable = new DOMException('Connection attempt failed.', 'NetworkError');
+    target.gatt.connect.mockRejectedValue(unreachable);
+    const failed = expect(openWebBle()).rejects.toBe(unreachable);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await failed;
+    expect(target.gatt.connect).toHaveBeenCalledTimes(4);
+    expect(target.requestDevice).toHaveBeenCalledTimes(1);
+
+    target.gatt.connect.mockResolvedValue(target.gatt);
+    const missing = new DOMException('Service not found.', 'NotFoundError');
+    target.gatt.getPrimaryService.mockRejectedValue(missing);
+    await expect(openWebBle()).rejects.toBe(missing);
+    expect(target.gatt.connect).toHaveBeenCalledTimes(5);
+  });
+
+  it('keeps the lease after the setup deadline until outstanding GATT work has been disconnected', async () => {
+    vi.useFakeTimers();
+    const target = fixture();
+    let finishConnect!: (value: typeof target.gatt) => void;
+    target.gatt.connect.mockImplementationOnce(() => new Promise((resolve) => { finishConnect = resolve; }));
+    const failed = expect(openWebBle()).rejects.toThrow('Connect to Web Bluetooth device timed out');
+    await vi.advanceTimersByTimeAsync(30_000);
+    await failed;
+    expect(target.gatt.disconnect).toHaveBeenCalledTimes(1);
+    await expect(openWebBle()).rejects.toThrow('already opening, open, or still closing');
+    expect(target.requestDevice).toHaveBeenCalledTimes(1);
+
+    finishConnect(target.gatt);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(target.gatt.getPrimaryService).not.toHaveBeenCalled();
+    expect(target.gatt.disconnect).toHaveBeenCalledTimes(2);
+    const next = await openWebBle();
+    try { expect(target.requestDevice).toHaveBeenCalledTimes(2); }
+    finally { await next.close(); }
+  });
+
+  it('does not retry after notification subscription can enqueue bytes', async () => {
+    const target = fixture();
+    const lost = new DOMException('GATT Server disconnected.', 'NetworkError');
+    target.input.startNotifications.mockImplementationOnce(async () => {
+      target.notify(Uint8Array.of(1, 2));
+      throw lost;
+    });
+    await expect(openWebBle()).rejects.toBe(lost);
+    expect(target.gatt.connect).toHaveBeenCalledTimes(1);
+    expect(target.gatt.disconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('launches the picker synchronously and preserves early notification DataView offsets', async () => {
     const target = fixture();
     const opening = openWebBle();
