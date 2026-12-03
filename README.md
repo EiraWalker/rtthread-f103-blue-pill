@@ -8,10 +8,17 @@ Build from the tracked [RT-Thread source](workspace/rt-thread-temp/). Older sect
 
 Unless otherwise noted, original code and documentation for this project are licensed under the [MIT License](LICENSE). Vendored third-party code, including [RT-Thread](workspace/rt-thread-temp/LICENSE), retains its own licenses and notices. Firmware images that include ST USB Device middleware remain subject to the applicable [ST SLA0044 terms](LICENSE-ST-SLA0044.txt).
 
+## Protocol terminology
+
+**BPM** stands for **Blue Pill Messaging Protocol**. **BPM1** denotes version 1 of BPM, the authenticated messaging protocol currently carried over the DX32 BLE/UART byte stream. The protocol name is independent of any particular application (including humidifier control); BPM1 authenticates traffic but does not encrypt it.
+
+See [BLE-AUTH.md](BLE-AUTH.md) for the protocol specification. [shell-client](shell-client/) is the general-purpose Web/Android BLE Shell client, not an application-specific controller.
+
 ## Repository layout
 
 - [workspace/rt-thread-temp/](workspace/rt-thread-temp/): active RT-Thread BSP and firmware source. Local toolchains and dependencies live beside it under `workspace/`.
 - [tests/](tests/): host and Renode checks.
+- [shell-client/](shell-client/): general-purpose BPM Shell client (Web and Android; currently a development scaffold).
 - [tools/](tools/): BLE shell and host utilities; see [BLE-AUTH.md](BLE-AUTH.md) and [BLE-INTEROP.md](BLE-INTEROP.md).
 - [editor/](editor/README.md): clangd setup and database helper.
 - [archive/](archive/README.md): frozen firmware, regression fixtures, and historical experiments.

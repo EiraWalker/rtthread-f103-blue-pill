@@ -1,9 +1,9 @@
 {
-  "name": "humidifier-web",
+  "name": "shell-client",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Web/Android BLE client for the DX32 humidifier controller: MSH terminal and @AIR telemetry",
+  "description": "General-purpose Web/Android BLE Shell client for Blue Pill Messaging Protocol (BPM)",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

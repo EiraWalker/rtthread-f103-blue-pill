@@ -1,4 +1,4 @@
-package com.eirawalker.humidifier;
+package com.eirawalker.shell;
 
 import com.getcapacitor.BridgeActivity;
 

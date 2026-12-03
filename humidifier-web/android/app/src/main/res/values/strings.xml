@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">Humidifier Console</string>
-    <string name="title_activity_main">Humidifier Console</string>
-    <string name="package_name">com.eirawalker.humidifier</string>
-    <string name="custom_url_scheme">com.eirawalker.humidifier</string>
-</resources>

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">shell-client</string>
+    <string name="title_activity_main">shell-client</string>
+    <string name="package_name">com.eirawalker.shell</string>
+    <string name="custom_url_scheme">com.eirawalker.shell</string>
+</resources>

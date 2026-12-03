@@ -20,14 +20,14 @@
 !/packages.SConscript
 !/tests/
 !/tools/
-!/humidifier-web/
-/humidifier-web/node_modules/
-/humidifier-web/dist/
-/humidifier-web/android/.gradle/
-/humidifier-web/android/local.properties
-/humidifier-web/android/app/build/
-/humidifier-web/android/build/
-/humidifier-web/android/capacitor-cordova-android-plugins/build/
+!/shell-client/
+/shell-client/node_modules/
+/shell-client/dist/
+/shell-client/android/.gradle/
+/shell-client/android/local.properties
+/shell-client/android/app/build/
+/shell-client/android/build/
+/shell-client/android/capacitor-cordova-android-plugins/build/
 /tools/*
 !/tools/bluepill_ble_shell.py
 !/tools/test_bluepill_ble_shell_scan.py
@@ -119,7 +119,7 @@
 *.uvopt
 *.uvoptx
 
-# humidifier-web keeps its manifests, lockfile and generated Android metadata
+# shell-client keeps its manifests, lockfile and generated Android metadata
 # despite the global *.json / *.lock rules above.
-!/humidifier-web/**/*.json
-!/humidifier-web/package-lock.json
+!/shell-client/**/*.json
+!/shell-client/package-lock.json

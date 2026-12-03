@@ -1,23 +1,24 @@
-# Humidifier Console — development environment
+# shell-client — development environment
 
-Web/Android client workspace for the humidifier controller (Blue Pill + DX32-PM1AT
-BLE bridge). **Only the toolchain is set up here.** There is no BLE client yet:
+General-purpose Web/Android BLE Shell client workspace for devices implementing
+BPM (Blue Pill Messaging Protocol), initially Blue Pill + DX32-PM1AT.
+The client is not tied to the humidifier or any other device-specific application. **Only the toolchain is set up here.** There is no BLE client yet:
 `src/main.ts` is a placeholder page that prints the detected platform so the build
 chain can be exercised.
 
 The current device-side shell contract is [BLE-AUTH.md](../BLE-AUTH.md)
-(BPM1 v1 PSK authentication and authenticated data frames). See
+(BPM1, version 1 of Blue Pill Messaging Protocol: PSK authentication and authenticated data frames). See
 [BLE-INTEROP.md](../BLE-INTEROP.md) for the `@AIR` v2 telemetry schema; its
 raw-shell arm/claim instructions describe historical firmware only.
 
 ## Layout
 
 ```
-humidifier-web/
+shell-client/
 ├── index.html            placeholder page loaded by Vite and Capacitor
 ├── src/main.ts           placeholder: platform / Web Bluetooth detection
 ├── vite.config.ts        Vite 8 + Vitest config, base './' for the WebView
-├── capacitor.config.ts   appId com.eirawalker.humidifier, webDir dist
+├── capacitor.config.ts   appId com.eirawalker.shell, webDir dist
 ├── tsconfig.json         strict TypeScript, no emit (Vite does the transpile)
 ├── android/              generated Capacitor 8 Android project (commit it)
 ├── tests/                (empty) Vitest picks up tests/**/*.test.ts
