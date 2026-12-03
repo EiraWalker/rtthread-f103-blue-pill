@@ -212,11 +212,26 @@ out:
     return -RT_EINVAL;
 }
 
+#ifdef BSP_USING_DX32_PM1AT
+/* DX32 drives this status line. Generic GPIO must not change its mode or bias. */
+static rt_bool_t stm32_pin_is_dx32_status(rt_base_t pin)
+{
+    /* Match the physical pin as decoded by the GPIO operations below. */
+    return PIN_NUM(PIN_PORT(pin), PIN_NO(pin)) == (GET_PIN(B, 4));
+}
+#endif
+
 static void stm32_pin_write(rt_device_t dev, rt_base_t pin, rt_uint8_t value)
 {
     GPIO_TypeDef *gpio_port;
     uint16_t gpio_pin;
 
+#ifdef BSP_USING_DX32_PM1AT
+    if (stm32_pin_is_dx32_status(pin))
+    {
+        return;
+    }
+#endif
     if (PIN_PORT(pin) < PIN_STPORT_MAX)
     {
         gpio_port = PIN_STPORT(pin);
@@ -250,6 +265,12 @@ static void stm32_pin_mode(rt_device_t dev, rt_base_t pin, rt_uint8_t mode)
 {
     GPIO_InitTypeDef GPIO_InitStruct;
 
+#ifdef BSP_USING_DX32_PM1AT
+    if (stm32_pin_is_dx32_status(pin))
+    {
+        return;
+    }
+#endif
     if (PIN_PORT(pin) >= PIN_STPORT_MAX)
     {
         return;

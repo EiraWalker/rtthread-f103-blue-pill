@@ -218,6 +218,13 @@ int bp_store_get(uint8_t key[32], uint64_t *boot)
 bool bluepill_st_cdc_handoff_pending(void) { return usb_pending; }
 rt_bool_t bluepill_dx32_ready(void) { return RT_TRUE; }
 rt_bool_t bluepill_dx32_link(rt_uint32_t *current) { *current = link_epoch; return link_up; }
+rt_bool_t bluepill_dx32_disconnect_pending(void) { return RT_FALSE; }
+rt_err_t bluepill_dx32_disconnect(rt_uint32_t expected_epoch)
+{
+    CHECK(!irq_depth && !in_worker && expected_epoch == link_epoch);
+    CHECK(bp_secure_generation() == 0);
+    return RT_EOK;
+}
 rt_bool_t bluepill_dx32_rx_full(void) { CHECK(irq_depth); return RT_FALSE; }
 int bluepill_dx32_read_byte(void)
 {

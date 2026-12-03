@@ -18,6 +18,7 @@ static rt_bool_t pin_ready;
 static volatile rt_uint32_t link_epoch;
 static void (*transport_wakeup)(void);
 static rt_uint8_t rx_fault;
+static rt_bool_t disconnecting, disconnect_saw_down;
 /* The owner holds tx_lock for a whole record. IRQ-masked access to the
  * published job keeps the ISR from retaining a pointer into its stack. */
 struct dx32_tx_job
@@ -28,7 +29,7 @@ struct dx32_tx_job
     rt_tick_t start;
     rt_bool_t (*can_start)(rt_uint32_t);
     rt_err_t result;
-    rt_uint8_t auth_frame, started, rx_lost;
+    rt_uint8_t auth_frame, control, started, rx_lost;
 };
 static struct dx32_tx_job *tx_job;
 static struct rt_completion tx_done;
@@ -36,19 +37,48 @@ static struct rt_completion tx_done;
 static rt_bool_t tx_fault;
 static rt_uint32_t tx_fault_epoch;
 
-/* DX32 pad 4, configured as AT+LED=2, is wired to MCU PB4. */
+/* Module pad 4 is an AT+LED=2 output; MCU PB4 must never drive it. */
 #define DX32_LINK_PIN GET_PIN(B, 4)
+#ifdef BSP_DX32_LINK_ACTIVE_LOW
+#define DX32_LINK_PULL GPIO_PULLUP
+#define DX32_LINK_ACTIVE PIN_LOW
+#define DX32_LINK_ODR GPIO_PIN_4
+#else
+#define DX32_LINK_PULL GPIO_PULLDOWN
+#define DX32_LINK_ACTIVE PIN_HIGH
+#define DX32_LINK_ODR 0u
+#endif
 #define DX32_RX_WAKE_WATERMARK 16u
 #define DX32_TX_IRQS (USART_CR1_TXEIE | USART_CR1_TCIE)
 #define DX32_RX_ERRORS (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)
 /* 115200 8N1 puts the longest caller's record (<128 bytes) under 12 ms.
  * Allow IRQ latency and tick rounding, but never poll or wait indefinitely. */
 #define DX32_TX_WAIT_TICKS ((40 * RT_TICK_PER_SECOND + 999) / 1000)
+#define DX32_DISCONNECT_LOCK_TICKS ((80 * RT_TICK_PER_SECOND + 999) / 1000)
+#define DX32_DISCONNECT_WAIT_TICKS ((250 * RT_TICK_PER_SECOND + 999) / 1000)
+
+static rt_bool_t link_pin_valid(void)
+{
+    return pin_ready && ((GPIOB->CRL >> 16) & 15U) == 8U &&
+           (GPIOB->ODR & GPIO_PIN_4) == DX32_LINK_ODR;
+}
+
+static void configure_link_input(void)
+{
+    /* This BSP owns the status input; generic GPIO mutations are blocked. */
+    GPIO_InitTypeDef config = {.Pin = GPIO_PIN_4, .Mode = GPIO_MODE_INPUT, .Pull = DX32_LINK_PULL};
+
+    HAL_GPIO_Init(GPIOB, &config);
+}
 
 static void link_edge(void *unused)
 {
+    rt_base_t flags = rt_hw_interrupt_disable();
     RT_UNUSED(unused);
     ++link_epoch;
+    if (disconnecting && link_pin_valid() && rt_pin_read(DX32_LINK_PIN) != DX32_LINK_ACTIVE)
+        disconnect_saw_down = RT_TRUE;
+    rt_hw_interrupt_enable(flags);
     if (transport_wakeup)
         transport_wakeup();
 }
@@ -79,7 +109,7 @@ static int dx32_init(void)
     result = rt_mutex_init(&tx_lock, "dx32tx", RT_IPC_FLAG_PRIO);
     if (result != RT_EOK)
         return result;
-    /* No STREAM: telemetry has an exact LF terminator. No AT commands. */
+    /* No STREAM: telemetry and the disconnect command have exact endings. */
     result = rt_device_open(uart, RT_DEVICE_OFLAG_RDWR | RT_DEVICE_FLAG_INT_RX);
     if (result != RT_EOK)
     {
@@ -87,6 +117,7 @@ static int dx32_init(void)
         return result;
     }
     dx32_uart = uart;
+    configure_link_input();
     result = rt_pin_attach_irq(DX32_LINK_PIN, PIN_IRQ_MODE_RISING_FALLING, link_edge, RT_NULL);
     if (result == RT_EOK)
     {
@@ -95,8 +126,8 @@ static int dx32_init(void)
             rt_pin_detach_irq(DX32_LINK_PIN);
     }
     /* STM32's both-edge enable configures a floating input. Restore the
-     * pull-down afterwards; ordinary HAL GPIO init leaves EXTI unchanged. */
-    rt_pin_mode(DX32_LINK_PIN, PIN_MODE_INPUT_PULLDOWN);
+     * disconnected-state bias; ordinary HAL GPIO init leaves EXTI unchanged. */
+    configure_link_input();
     pin_ready = result == RT_EOK;
     return result;
 }
@@ -117,18 +148,24 @@ void bluepill_dx32_set_wakeup(void (*notify)(void))
     rt_hw_interrupt_enable(flags);
 }
 
-static rt_bool_t link_level(void)
+static rt_bool_t link_is_connected(void)
 {
-    /* An accidental `pin mode`/`pin write` must not turn the absent radio
-     * into a permanently connected signal by driving PB4 or its pull-up. */
-    return pin_ready && ((GPIOB->CRL >> 16) & 15U) == 8U &&
-           !(GPIOB->ODR & GPIO_PIN_4) && rt_pin_read(DX32_LINK_PIN) == PIN_HIGH;
+    /* Reject an accidental `pin mode`/`pin write` changing direction or bias. */
+    return link_pin_valid() && rt_pin_read(DX32_LINK_PIN) == DX32_LINK_ACTIVE;
+}
+
+rt_bool_t bluepill_dx32_disconnect_pending(void)
+{
+    rt_base_t flags = rt_hw_interrupt_disable();
+    rt_bool_t pending = disconnecting;
+    rt_hw_interrupt_enable(flags);
+    return pending;
 }
 
 rt_bool_t bluepill_dx32_link(rt_uint32_t *epoch)
 {
     rt_base_t flags = rt_hw_interrupt_disable();
-    rt_bool_t connected = link_level();
+    rt_bool_t connected = link_is_connected();
 
     if (epoch != RT_NULL)
         *epoch = link_epoch;
@@ -179,7 +216,7 @@ static rt_bool_t link_edge_unhandled(void)
 
 static rt_bool_t tx_epoch_live(rt_uint32_t epoch)
 {
-    return link_epoch == epoch && link_level() && !link_edge_unhandled();
+    return link_epoch == epoch && link_is_connected() && !link_edge_unhandled();
 }
 
 /* Caller masks IRQs. A TX failure or truncation forbids appending data. */
@@ -188,7 +225,7 @@ static void tx_retire(struct dx32_tx_job *job, rt_err_t result, rt_bool_t fault)
     USART3->CR1 &= ~DX32_TX_IRQS;
     tx_job = RT_NULL;
     job->result = result;
-    if (fault)
+    if (fault && (!job->control || job->started))
     {
         tx_fault = RT_TRUE;
         tx_fault_epoch = job->epoch;
@@ -251,6 +288,11 @@ void bluepill_dx32_after_rx_isr(rt_uint32_t entry_sr)
     }
     if (!job->remaining || !(sr & USART_SR_TXE))
         goto out;
+    if (!job->started && disconnecting && !job->control)
+    {
+        result = -RT_EBUSY;
+        goto finish;
+    }
     if (!job->started && job->can_start && !job->can_start(job->owner))
     {
         result = -RT_EPERM;
@@ -279,25 +321,24 @@ out:
     rt_hw_interrupt_enable(flags);
 }
 
-static rt_err_t write_uart(const void *bytes, rt_size_t size, rt_uint32_t expected_epoch,
-                           rt_bool_t auth_frame, rt_bool_t (*can_start)(rt_uint32_t), rt_uint32_t owner)
+/* Caller holds tx_lock. Completion is bounded even if TXE/TC never arrives. */
+static rt_err_t send_locked(const void *bytes, rt_size_t size, rt_uint32_t expected_epoch,
+                            rt_bool_t auth_frame, rt_bool_t (*can_start)(rt_uint32_t),
+                            rt_uint32_t owner, rt_bool_t control)
 {
     struct dx32_tx_job job =
     {
         .next = bytes, .remaining = size, .epoch = expected_epoch, .owner = owner,
-        .can_start = can_start, .auth_frame = auth_frame,
+        .can_start = can_start, .auth_frame = auth_frame, .control = control,
     };
-    rt_base_t flags;
-    rt_err_t result;
+    rt_base_t flags = rt_hw_interrupt_disable();
 
-    if (!bytes || !size || !bluepill_dx32_ready())
-        return -RT_EINVAL;
-    result = rt_mutex_take(&tx_lock, RT_WAITING_FOREVER);
-    if (result != RT_EOK)
-        return result;
-
-    flags = rt_hw_interrupt_disable();
-    if (!tx_epoch_live(expected_epoch) || (tx_fault && tx_fault_epoch == expected_epoch))
+    if (disconnecting != control)
+        job.result = -RT_EBUSY;
+    else if (!tx_epoch_live(expected_epoch) ||
+             (!control && tx_fault && tx_fault_epoch == expected_epoch) ||
+             (control && ((USART3->CR1 & (USART_CR1_UE | USART_CR1_TE | DX32_TX_IRQS)) !=
+                          (USART_CR1_UE | USART_CR1_TE) || !(USART3->SR & USART_SR_TC))))
         job.result = -RT_EIO;
     else
     {
@@ -317,8 +358,91 @@ static rt_err_t write_uart(const void *bytes, rt_size_t size, rt_uint32_t expect
             tx_retire(&job, -RT_EIO, RT_TRUE);
     }
     rt_hw_interrupt_enable(flags);
-    rt_mutex_release(&tx_lock);
     return job.result;
+}
+
+static rt_err_t write_uart(const void *bytes, rt_size_t size, rt_uint32_t epoch,
+                           rt_bool_t auth_frame, rt_bool_t (*can_start)(rt_uint32_t), rt_uint32_t owner)
+{
+    rt_err_t result;
+
+    if (!bytes || !size || !bluepill_dx32_ready())
+        return -RT_EINVAL;
+    if (bluepill_dx32_disconnect_pending())
+        return -RT_EBUSY;
+    result = rt_mutex_take(&tx_lock, RT_WAITING_FOREVER);
+    if (result == RT_EOK)
+    {
+        result = send_locked(bytes, size, epoch, auth_frame, can_start, owner, RT_FALSE);
+        rt_mutex_release(&tx_lock);
+    }
+    return result;
+}
+
+rt_err_t bluepill_dx32_disconnect(rt_uint32_t expected_epoch)
+{
+    static const char command[] = "AT+DSCET=1\r\n";
+    rt_base_t flags = rt_hw_interrupt_disable();
+    rt_err_t result = RT_EOK;
+    rt_bool_t locked = RT_FALSE;
+
+    if (!bluepill_dx32_ready() || !link_pin_valid())
+        result = -RT_EIO;
+    else if (disconnecting)
+        result = -RT_EBUSY;
+    else if (!link_is_connected())
+    {
+        rt_hw_interrupt_enable(flags);
+        return RT_EOK; /* Already down; don't send AT in command mode. */
+    }
+    else if (!tx_epoch_live(expected_epoch))
+        result = -RT_EPERM;
+    if (result != RT_EOK)
+    {
+        rt_hw_interrupt_enable(flags);
+        return result;
+    }
+    disconnect_saw_down = RT_FALSE;
+    disconnecting = RT_TRUE; /* Stop new records before waiting for the current one. */
+    rt_hw_interrupt_enable(flags);
+
+    result = rt_mutex_take(&tx_lock, DX32_DISCONNECT_LOCK_TICKS);
+    if (result == RT_EOK)
+    {
+        rt_tick_t start;
+
+        locked = RT_TRUE;
+        result = send_locked(command, sizeof(command) - 1u, expected_epoch, RT_FALSE,
+                             RT_NULL, 0, RT_TRUE);
+        start = rt_tick_get();
+        for (;;)
+        {
+            flags = rt_hw_interrupt_disable();
+            if (disconnect_saw_down || (link_pin_valid() && !link_is_connected()))
+                result = RT_EOK;
+            else if (result == RT_EOK && rt_tick_get() - start >= DX32_DISCONNECT_WAIT_TICKS)
+                result = -RT_ETIMEOUT;
+            else if (result == RT_EOK)
+            {
+                rt_hw_interrupt_enable(flags);
+                rt_thread_mdelay(1);
+                continue;
+            }
+            rt_hw_interrupt_enable(flags);
+            break;
+        }
+    }
+
+    flags = rt_hw_interrupt_disable();
+    /* Drop control replies and any abandoned old-link bytes. If the peer
+     * already reconnected, let the normal epoch transition discard old RX. */
+    if (link_epoch == expected_epoch || !link_is_connected())
+        bluepill_dx32_discard_rx();
+    disconnecting = RT_FALSE;
+    rt_hw_interrupt_enable(flags);
+    if (locked)
+        rt_mutex_release(&tx_lock);
+    return result;
 }
 
 rt_err_t bluepill_dx32_write_frame(const void *bytes, rt_size_t size, rt_uint32_t expected_epoch,

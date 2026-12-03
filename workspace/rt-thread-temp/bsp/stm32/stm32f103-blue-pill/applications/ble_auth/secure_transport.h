@@ -21,8 +21,9 @@ void bp_secure_revoke(uint32_t generation); /* zero: trusted local request */
 void bp_secure_write_shell(uint32_t generation, const char *text);
 /* Wait for both the raw queue and the admitted UART frame, not a peer ACK. */
 bool bp_secure_flush(uint32_t generation, int32_t timeout_ms);
-/* One deadline for enqueue and drain; always revoke the specified owner. */
-void bp_secure_close(uint32_t generation, const char *text, int32_t timeout_ms);
+/* Close and request radio disconnect for the admitted epoch. Zero owner
+ * is only for a trusted local caller. timeout_ms bounds the remote reply. */
+int bp_secure_close(uint32_t generation, const char *text, int32_t timeout_ms);
 /* Thread context only. */
 int bp_secure_set_key(const uint8_t key[BP_AUTH_KEY_SIZE]);
 int bp_secure_erase_key(void);

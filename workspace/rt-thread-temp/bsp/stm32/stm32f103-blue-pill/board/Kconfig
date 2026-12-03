@@ -294,6 +294,14 @@ menu "Board extended module Drivers"
         select FINSH_USING_FIXED_CONSOLE
         default n
 
+    config BSP_DX32_LINK_ACTIVE_LOW
+        bool "DX32 connection signal inverted at MCU PB4"
+        depends on BSP_USING_DX32_PM1AT
+        default n
+        help
+            Enable for wiring that reads low while connected and high while
+            disconnected. The MCU uses a pull-up instead of a pull-down.
+
 endmenu
 
 

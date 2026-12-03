@@ -80,16 +80,19 @@ static int ble(int argc, char **argv)
     {
         uint32_t owner = bp_console_ble_owner();
 
-        if (owner)
-            bp_secure_close(owner, "ble: session closed\n", DISCONNECT_FLUSH_MS);
-        else if (bp_console_is_local())
-        {
-            rt_kprintf("ble: session closed\n");
-            bp_secure_revoke(0);
-        }
-        else
+        if (!owner && !bp_console_is_local())
             return -RT_EPERM;
-        return RT_EOK;
+        result = bp_secure_close(owner, "ble: session closed\n", DISCONNECT_FLUSH_MS);
+        if (!owner)
+        {
+            if (result == RT_EOK)
+                rt_kprintf("ble: radio disconnected\n");
+            else if (result == -RT_ETIMEOUT)
+                rt_kprintf("ble: disconnect timed out\n");
+            else
+                rt_kprintf("ble: disconnect failed\n");
+        }
+        return result;
     }
     if (!bp_console_is_local())
     {

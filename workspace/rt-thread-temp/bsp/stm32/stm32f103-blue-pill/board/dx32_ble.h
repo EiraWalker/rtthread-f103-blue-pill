@@ -30,6 +30,11 @@ void bluepill_dx32_discard_rx(void);
 rt_err_t bluepill_dx32_write_frame(const void *bytes, rt_size_t size, rt_uint32_t expected_epoch,
                                  rt_bool_t (*can_start)(rt_uint32_t), rt_uint32_t owner);
 rt_err_t bluepill_dx32_write_record(const char *record, rt_size_t size);
+/* Thread context: block ordinary TX, finish in-flight TX, send the module's
+ * sole transparent-mode AT command and wait for PB4 to confirm disconnect.
+ * Never start the command on a newer live epoch. */
+rt_err_t bluepill_dx32_disconnect(rt_uint32_t expected_epoch);
+rt_bool_t bluepill_dx32_disconnect_pending(void);
 
 /* Serial V1 USART3 hook, after its normal interrupt RX handling. */
 void bluepill_dx32_after_rx_isr(rt_uint32_t entry_sr);

@@ -52,6 +52,8 @@ if ($LASTEXITCODE -ne 0) { throw 'BLE firmware configuration failed' }
 if ($LASTEXITCODE -ne 0) { throw 'BLE firmware build failed' }
 ```
 
+For an electrically inverted connection signal (MCU PB4 reads low when connected), enable `BSP_DX32_LINK_ACTIVE_LOW` via `--menuconfig` or set `CONFIG_BSP_DX32_LINK_ACTIVE_LOW=y` in `.config` before regenerating `rtconfig.h`. Keep that option off for a direct connection to a DX32 status pin that reads high when connected.
+
 The BLE image requires a board with independently verified writable 128 KiB Flash. The linker reserves the last 4 KiB for the credential journal. Do not use mass erase or restore an older journal. See [BLE-AUTH.md](BLE-AUTH.md) for provisioning, the wire contract, and the host and Renode test commands for this image.
 
 ## Provenance and historical resources

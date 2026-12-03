@@ -10,6 +10,7 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', default=os.environ.get('CC', 'gcc'))
+    parser.add_argument('--active-low', action='store_true')
     args = parser.parse_args()
     tests = Path(__file__).resolve().parent
     board = (tests.parents[1] / 'workspace/rt-thread-temp/bsp/stm32/'
@@ -22,6 +23,7 @@ def main():
         env = dict(os.environ, TMP=tmp, TEMP=tmp, TMPDIR=tmp)
         subprocess.run([
             args.cc, '-std=c99', '-Wall', '-Wextra', '-Wshadow', '-Werror', '-pedantic', '-O2',
+            *(['-DBSP_DX32_LINK_ACTIVE_LOW'] if args.active_low else []),
             '-I', str(shim), '-I', str(tests), '-I', str(board),
             str(tests / 'transport_test.c'), str(board / 'dx32_ble.c'), '-o', str(exe),
         ], check=True, env=env)

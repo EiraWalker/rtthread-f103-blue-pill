@@ -323,6 +323,8 @@ static bool poll_wire(void)
         discard_wire();
         hold_until_reconnect = connected;
     }
+    if (bluepill_dx32_disconnect_pending())
+        return false; /* Wipe a revoked session promptly, but never parse AT replies. */
     if (!connected || local_input || hold_until_reconnect || !bp_store_enabled())
     {
         /* Do not discard the wire (which clears the sticky full flag) while
@@ -585,16 +587,21 @@ bool bp_secure_flush(uint32_t owner, int32_t timeout_ms)
     return flush_shell(owner, &deadline);
 }
 
-void bp_secure_close(uint32_t owner, const char *text, int32_t timeout_ms)
+int bp_secure_close(uint32_t owner, const char *text, int32_t timeout_ms)
 {
     const struct tx_deadline deadline = make_deadline(timeout_ms);
+    rt_uint32_t closing_epoch;
+    rt_base_t flags = rt_hw_interrupt_disable();
+    bool admitted = !owner || tx_live_locked(owner);
 
-    /* A stale remote close must never become an unconditional local revoke. */
-    if (!owner)
-        return;
-    if (enqueue_shell(owner, text, &deadline))
+    (void)bluepill_dx32_link(&closing_epoch);
+    rt_hw_interrupt_enable(flags);
+    if (!admitted)
+        return -RT_EPERM;
+    if (owner && enqueue_shell(owner, text, &deadline))
         (void)flush_shell(owner, &deadline);
     bp_secure_revoke(owner);
+    return bluepill_dx32_disconnect(closing_epoch);
 }
 
 static int change_config(const uint8_t *key, int action)

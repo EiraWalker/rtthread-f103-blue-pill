@@ -30,6 +30,7 @@ typedef uint32_t rt_tick_t;
 #define rt_container_of(p, type, member) ((type *)((char *)(p) - offsetof(type, member)))
 #define RT_TICK_PER_SECOND 1000
 rt_tick_t rt_tick_get(void);
+rt_err_t rt_thread_mdelay(int32_t);
 
 struct rt_completion { rt_bool_t done; };
 void rt_completion_init(struct rt_completion *);
@@ -65,6 +66,11 @@ struct fake_gpio { rt_uint32_t CRL, ODR; };
 extern struct fake_gpio fake_gpiob;
 #define GPIOB (&fake_gpiob)
 #define GPIO_PIN_4 (1U << 4)
+typedef struct { rt_uint32_t Pin, Mode, Pull; } GPIO_InitTypeDef;
+#define GPIO_MODE_INPUT 0u
+#define GPIO_PULLUP 1u
+#define GPIO_PULLDOWN 2u
+void HAL_GPIO_Init(struct fake_gpio *, GPIO_InitTypeDef *);
 
 struct fake_usart { volatile rt_uint32_t SR, DR, CR1; };
 extern struct fake_usart fake_usart3;
@@ -89,13 +95,14 @@ extern struct fake_exti fake_exti;
 rt_uint32_t NVIC_GetActive(int);
 #define GET_PIN(port, n) (16 * (#port[0] - 'A') + (n))
 #define PIN_HIGH 1
+#define PIN_LOW 0
 #define PIN_IRQ_MODE_RISING_FALLING 2
 #define PIN_IRQ_ENABLE 1
-#define PIN_MODE_INPUT_PULLDOWN 3
+
 rt_err_t rt_pin_attach_irq(rt_base_t, rt_uint8_t, void (*)(void *), void *);
 rt_err_t rt_pin_detach_irq(rt_base_t);
 rt_err_t rt_pin_irq_enable(rt_base_t, rt_uint8_t);
-void rt_pin_mode(rt_base_t, rt_uint8_t);
+
 rt_ssize_t rt_pin_read(rt_base_t);
 rt_base_t rt_hw_interrupt_disable(void);
 void rt_hw_interrupt_enable(rt_base_t);
