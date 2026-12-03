@@ -97,8 +97,8 @@ The 128 KiB option links firmware into 124 KiB and reserves the four remaining p
 - DX32-PM1AT 蓝牙模块技术手册 V1.1 (vendor support downloads): printed pp. 10–11 and 37 for PB4 and `AT+LED`; pp. 20–21 and 26 for transparent-mode disconnect and CRLF framing. The vendor PDF is not redistributed here.
 - STMicroelectronics: [STM32F103x8/xB datasheet (DS5319)](https://www.st.com/resource/en/datasheet/stm32f103c8.pdf), [STM32F10xxx Flash programming manual (PM0075)](https://www.st.com/resource/en/programming_manual/pm0075-stm32f10xxx-flash-memory-microcontrollers-stmicroelectronics.pdf).
 - STMicroelectronics: [RM0008](https://www.st.com/resource/en/reference_manual/cd00171190.pdf), §27.3.2 and §27.6.1: USART TXE for refilling the data register and TC for the end of the final byte.
-- [RFC 4231](https://www.rfc-editor.org/rfc/rfc4231) and [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869): HMAC and HKDF known-answer tests. See the [vendoring notes](workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/applications/ble_auth/vendor/README.md) for exact upstream revisions and licenses.
-- The pinned RT-Thread sources define the [semaphore ceiling and ISR wakeup path](workspace/rt-thread-temp/src/ipc.c), [Serial V1 RX indications and FIFO status](workspace/rt-thread-temp/components/drivers/serial/dev_serial.c), and [millisecond-to-tick rounding](workspace/rt-thread-temp/src/clock.c).
+- [RFC 4231](https://www.rfc-editor.org/rfc/rfc4231) and [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869): HMAC and HKDF known-answer tests. See the [vendoring notes](workspace/rt-thread/bsp/stm32/stm32f103-blue-pill/applications/ble_auth/vendor/README.md) for exact upstream revisions and licenses.
+- The pinned RT-Thread sources define the [semaphore ceiling and ISR wakeup path](workspace/rt-thread/src/ipc.c), [Serial V1 RX indications and FIFO status](workspace/rt-thread/components/drivers/serial/dev_serial.c), and [millisecond-to-tick rounding](workspace/rt-thread/src/clock.c).
 
 ## Verification and limits
 

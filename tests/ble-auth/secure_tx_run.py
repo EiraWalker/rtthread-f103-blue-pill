@@ -12,7 +12,7 @@ import tempfile
 from protocol_vectors import exchange, frame, handshake_packet
 
 HERE = Path(__file__).resolve().parent
-BOARD = HERE.parents[1] / 'workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill'
+BOARD = HERE.parents[1] / 'workspace/rt-thread/bsp/stm32/stm32f103-blue-pill'
 AUTH = BOARD / 'applications/ble_auth'
 BOOT = 0x3031323334353637
 CASES = ('aggregate', 'deadline-wrap', 'full-queue', 'fifo-backpressure', 'rx-priority',

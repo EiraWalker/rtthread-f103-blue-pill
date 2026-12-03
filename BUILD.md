@@ -1,6 +1,6 @@
 # Build and test a fresh checkout (Windows)
 
-The active firmware source is in `workspace/rt-thread-temp/`. The Blue Pill BSP uses the standard RT-Thread kernel with FinSH/MSH, Device Ops, Serial V1, the I²C framework with software I²C, and their required dependencies. STM32Cube USB CDC remains a standalone console transport, not an RT-Thread device. The BSP uses the pinned CMSIS Core, CMSIS Device and STM32F1 HAL packages. Do not build the editor's generated source mirror instead. Refer to [WIRING.md](WIRING.md) for unchanged board and sensor wiring.
+The active firmware source is in `workspace/rt-thread/`. The Blue Pill BSP uses the standard RT-Thread kernel with FinSH/MSH, Device Ops, Serial V1, the I²C framework with software I²C, and their required dependencies. STM32Cube USB CDC remains a standalone console transport, not an RT-Thread device. The BSP uses the pinned CMSIS Core, CMSIS Device and STM32F1 HAL packages. Do not build the editor's generated source mirror instead. Refer to [WIRING.md](WIRING.md) for unchanged board and sensor wiring.
 
 ## Renode without a firmware toolchain
 
@@ -24,7 +24,7 @@ python .\restore_st_usb.py --cube-source 'C:\src\STM32CubeF1'
 py -3.12 -m venv .\workspace\.venv
 & .\workspace\.venv\Scripts\python.exe -m pip install -r .\requirements-build.txt
 $workspace = (Resolve-Path .\workspace).Path
-$env:RTT_ROOT = Join-Path $workspace 'rt-thread-temp'
+$env:RTT_ROOT = Join-Path $workspace 'rt-thread'
 $env:RTT_EXEC_PATH = Join-Path $workspace 'toolchain\bin'
 $env:SOURCE_DATE_EPOCH = '1789034083'
 Push-Location "$env:RTT_ROOT\bsp\stm32\stm32f103-blue-pill"

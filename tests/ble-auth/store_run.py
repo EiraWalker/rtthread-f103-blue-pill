@@ -13,7 +13,7 @@ def main():
     parser.add_argument('--cc', default=os.environ.get('CC', 'gcc'))
     args = parser.parse_args()
     tests = Path(__file__).resolve().parent
-    store = (tests.parents[1] / 'workspace/rt-thread-temp/bsp/stm32/'
+    store = (tests.parents[1] / 'workspace/rt-thread/bsp/stm32/'
              'stm32f103-blue-pill/applications/ble_auth')
     with tempfile.TemporaryDirectory(prefix='bluepill-psk-test-') as tmp:
         for name in ('store_test', 'store_faults'):

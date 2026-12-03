@@ -17,7 +17,7 @@ AIR = OPS / 'archive/air'
 NAME = 'rtthread-blue-pill-air'
 NANO_COMMIT = 'dc1b25035238a13b666fb0091b33684f2cb5a56e'
 NANO_SHA = '8f75d4b1470855e832e7349ff01bd8dd885c99037ea2b2f00336b676562847fe'
-RT_ROOT = OPS / 'workspace/rt-thread-temp'
+RT_ROOT = OPS / 'workspace/rt-thread'
 BOARD = BSP.relative_to(RT_ROOT)
 # BUILD.md provisions this ignored dependency separately; record hashes, not its source.
 HASH_ONLY_PREFIX = (BOARD / 'packages/stm32cube_legacy_usb').as_posix() + '/'

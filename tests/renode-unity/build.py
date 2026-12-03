@@ -12,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 OPS = HERE.parents[1]
 WORKSPACE = OPS / 'workspace'
-RTT = WORKSPACE / 'rt-thread-temp'
+RTT = WORKSPACE / 'rt-thread'
 BSP = RTT / 'bsp/stm32/stm32f103-blue-pill'
 TOOLS = WORKSPACE / 'toolchain/bin'
 PYTHON = WORKSPACE / '.venv/Scripts/python.exe'
