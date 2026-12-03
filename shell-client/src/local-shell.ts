@@ -16,7 +16,7 @@ export class LocalShell {
   private draft = '';
   private escape = '';
   private active = false;
-  private busy = false;
+  private running?: symbol;
   private discardLf = false;
   private lineOverflow = false;
 
@@ -31,10 +31,14 @@ export class LocalShell {
     this.cursor = 0;
     this.lineOverflow = false;
     this.discardLf = false;
-    if (!this.busy) this.write(PROMPT);
+    if (!this.running) this.write(PROMPT);
   }
 
-  deactivate(): void { this.active = false; }
+  deactivate(): void {
+    this.active = false;
+    // A remote opening can outlive the return to Local Shell.
+    this.running = undefined;
+  }
 
   private entries(): [string, LocalCommand][] {
     return [
@@ -101,21 +105,25 @@ export class LocalShell {
     // Never retain command arguments; secret entry happens only in the modal.
     if (this.history.at(-1) !== name) this.history = [...this.history, name].slice(-MAX_HISTORY);
     this.position = this.history.length;
-    this.busy = true;
+    const invocation = Symbol();
+    this.running = invocation;
     let result: void | Promise<void>;
     // Invoke before yielding so the browser can show its device chooser.
     try { result = command.run(args); }
     catch { this.write(`Could not run command. Usage: ${command.usage}\r\n`); result = undefined; }
-    void Promise.resolve(result).catch(() => this.write('Command failed.\r\n')).finally(() => {
-      this.busy = false;
+    void Promise.resolve(result).catch(() => {
+      if (this.running === invocation) this.write('Command failed.\r\n');
+    }).finally(() => {
+      if (this.running !== invocation) return;
+      this.running = undefined;
       if (this.active) this.write(PROMPT);
     });
   }
 
   input(value: string): void {
-    if (!this.active || this.busy) return;
+    if (!this.active || this.running) return;
     for (const char of value) {
-      if (!this.active || this.busy) break;
+      if (!this.active || this.running) break;
       if (this.discardLf) { this.discardLf = false; if (char === '\n') continue; }
       if (this.escape === '\x1b' && char !== '[' && char !== 'O') this.escape = '';
       if (this.escape) {

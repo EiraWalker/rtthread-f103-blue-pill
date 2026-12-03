@@ -28,6 +28,30 @@ describe('local terminal', () => {
     shell.input('\x1b[A');
     expect(write.mock.calls.flat().join('')).not.toContain('target');
   });
+
+  it('accepts local commands immediately after cancelling a pending connection', async () => {
+    const write = vi.fn(), status = vi.fn();
+    let rejectConnect!: (error: Error) => void;
+    const shell = new LocalShell(write, vi.fn(), {
+      'connect ble': { usage: 'connect ble', description: '', run: () => {
+        router.connecting();
+        return new Promise<void>((_, reject) => { rejectConnect = reject; });
+      } },
+      status: { usage: 'status', description: '', run: status },
+    });
+    const router = new TerminalRouter(shell);
+    router.returnLocal();
+    router.input('connect ble\r');
+    router.returnLocal();
+    expect(write).toHaveBeenLastCalledWith('local /> ');
+    router.input('status\r');
+    expect(status).toHaveBeenCalledExactlyOnceWith([]);
+    await settle();
+    write.mockClear();
+    rejectConnect(new Error('old picker cancelled'));
+    await settle();
+    expect(write).not.toHaveBeenCalled();
+  });
 });
 
 describe('single-terminal routing', () => {
