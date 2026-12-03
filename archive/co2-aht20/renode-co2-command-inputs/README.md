@@ -1,12 +1,6 @@
 # SC8 只读查询：两道 Renode 验证
 
-从项目根目录运行。命令只在 Renode 内运行，不访问 ST-Link、串口或实物板。证据目录必须全新；已有运行不覆盖。
-
-```bash
-python tests/renode-sc8/build_unity.py --out co2-aht20/renode-unity-build-rerun
-python tests/renode-sc8/run.py unity --elf co2-aht20/renode-unity-build-rerun/rtthread-blue-pill-sc8-unity-renode.elf --out co2-aht20/renode-unity-rerun
-python tests/renode-sc8/run.py release --expect-sha256 0933764ff5dec2b6cd78e5fe8d2bf3e7237c998b2f2158a037ceaa5041aea23a --out co2-aht20/renode-release-rerun
-```
+此目录保存旧 `co2` 命令的验证快照，不是当前运行入口。历史脚本要求当时的 BSP、测试模型及目录布局；当前 [`tests/renode-sc8`](../../../tests/renode-sc8/README.md) 验证的是后来的 `sc8` 命令及旧 `co2` 命令的移除。以下证据路径为原始记录。
 
 - **目标端 Unity：9 项通过**（`co2-aht20/renode-unity-sc8-second/`；构建于 `co2-aht20/renode-unity-build-sc8/`）。隔离交叉编译的 Cortex-M3 ELF 执行真正的 `msh_exec`，在 Cortex-M3 上断言命令状态、输出和传输计数。仅测试 ELF 具有 `sc8_unity`、测试控制寄存器调用和控制台输出观察；测试 ELF 的额外模拟 Flash 不用于发布验证。
 - **完整发布 ELF：16 项通过**（`co2-aht20/renode-release-sc8-first/`）。从真实虚拟 USART1 进入 REPL，检查回显、正文、返回提示符以及 USART2 上的单次查询。检查参数错误零发送、正常 522 ppm、重复查询、6000 ppm 警告且成功、坏 CRC、无应答、部分应答、仅主动帧，以及主动帧后正确应答。原 `aht20` 的两个调用各验证 `AC 33 00` 恰好一次以及正确取值；还检查 `help`、`temp`、`flashinfo`、`version`。本套件不执行新增的 `aht20_hw`。

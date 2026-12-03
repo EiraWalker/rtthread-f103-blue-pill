@@ -4,7 +4,7 @@ The active firmware source is in `workspace/rt-thread-temp/`. The Blue Pill BSP 
 
 ## Renode without a firmware toolchain
 
-The repo retains the exact `air` ELF and the prior ELFs required by the focused regression scripts. Install Renode **1.17.1** from the [official Renode releases](https://github.com/renode/renode/releases); either place it at `workspace/renode-tooling/renode_1.17.1-portable/Renode.exe` or supply its absolute path:
+The [archive](archive/README.md) contains the exact `air` ELF and the prior ELFs required by the focused regression scripts. Install Renode **1.17.1** from the [official Renode releases](https://github.com/renode/renode/releases); either place it at `workspace/renode-tooling/renode_1.17.1-portable/Renode.exe` or supply its absolute path:
 
 ```powershell
 python .\tests\renode-air\run.py --renode 'C:\Tools\Renode\Renode.exe'

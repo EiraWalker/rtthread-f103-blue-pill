@@ -18,7 +18,7 @@ sc8 = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = sc8
 spec.loader.exec_module(sc8)
 base = sc8.base
-RELEASE = base.ROOT / 'air' / 'rtthread-blue-pill-air.elf'
+RELEASE = base.ROOT / 'archive/air' / 'rtthread-blue-pill-air.elf'
 
 
 def flash_padding(elf, *, flash_kib=64):

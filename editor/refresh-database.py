@@ -17,8 +17,8 @@ bsp = snapshot / bsp_path
 workspace_bsp = workspace / bsp_path
 newlib = root / 'arm-newlib/include'
 clang = Path('D:/LLVM/bin/clang.exe')
-artifacts = {'die_temperature.c': root.parent / 'temperature-one-shot/die_temperature.c',
-             'flashinfo.c': root.parent / 'flashinfo/flashinfo.c'}
+artifacts = {'die_temperature.c': root.parent / 'archive/temperature-one-shot/die_temperature.c',
+             'flashinfo.c': root.parent / 'archive/flashinfo/flashinfo.c'}
 win_split = ctypes.windll.shell32.CommandLineToArgvW
 win_split.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int))
 win_split.restype = ctypes.POINTER(wintypes.LPWSTR)

@@ -1,6 +1,6 @@
 # Blue Pill: Renode UART/MSH tests
 
-This suite boots the existing, unmodified `aht20-one-shot/rtthread-nano-msh-stm32f103c8-st-cdc-aht20-once.elf` (SHA-256 `08eb2615de71414c14f34b500b971e125428fdf8668ce0b8ec55d96cddd2651a`). It sends byte-paced commands to emulated USART1 RX and captures the firmware's TX bytes with Renode's file backend.[2] It does not rebuild the firmware, call its command handler directly, feed expected output to UART, or touch a physical board.
+This suite boots the existing, unmodified `archive/aht20-one-shot/rtthread-nano-msh-stm32f103c8-st-cdc-aht20-once.elf` (SHA-256 `08eb2615de71414c14f34b500b971e125428fdf8668ce0b8ec55d96cddd2651a`). It sends byte-paced commands to emulated USART1 RX and captures the firmware's TX bytes with Renode's file backend.[2] It does not rebuild the firmware, call its command handler directly, feed expected output to UART, or touch a physical board.
 
 ## Run
 
@@ -9,16 +9,16 @@ From the operation directory, with Python 3.10+ and Renode **1.17.1**:[1]
 ```sh
 python3 tests/renode/run_tests.py
 # Or choose a different Renode executable and a new evidence directory:
-python3 tests/renode/run_tests.py --renode /path/to/Renode.exe --out aht20-one-shot/renode/another-run
+python3 tests/renode/run_tests.py --renode /path/to/Renode.exe --out tests/renode/out/another-run
 # Recheck the saved receipt, monitor trace and UART bytes (no emulator needed):
-python3 tests/renode/run_tests.py --verify-existing aht20-one-shot/renode/run-20261130-mmio
+python3 tests/renode/run_tests.py --verify-existing PATH_TO_SAVED_RUN
 ```
 
 On the verified Windows host the default runner finds `workspace/renode-tooling/renode_1.17.1-portable/Renode.exe`. Download `renode-1.17.1.windows-portable.zip` from the official release and extract into `workspace/renode-tooling` to reproduce that layout. Release ZIP SHA-256: `226e7f984e9532847733ef3befe11063a225991e6ad7e7c1423d1f59edf2e744`.[1][5] No installation or Python packages are needed on the verified host. Other hosts were not tested.
 
 ## Verified run
 
-The November 30, 2026 Windows run used Renode `1.17.1+20261123gite91f8232b` (`.NET 10.0.14`): **16/16 passed** on the unchanged release ELF. Evidence: [`summary.json`](../../aht20-one-shot/renode/run-20261130-mmio/summary.json), [`monitor.log`](../../aht20-one-shot/renode/run-20261130-mmio/monitor.log), generated [`run.resc`](../../aht20-one-shot/renode/run-20261130-mmio/run.resc), and 16 raw `.uart` captures in the same directory. These are release firmware integration checks, separate from the target-side Unity suite.
+The November 30, 2026 Windows run used Renode `1.17.1+20261123gite91f8232b` (`.NET 10.0.14`): **16/16 passed** on the unchanged release ELF. The historical local `aht20-one-shot/renode/run-20261130-mmio/` run held `summary.json`, `monitor.log`, `run.resc` and 16 raw `.uart` captures; these are not part of the checkout. These are release firmware integration checks, separate from the target-side Unity suite.
 
 | Case | Asserted firmware output and bus behavior |
 | --- | --- |
@@ -47,10 +47,10 @@ Normal mode (`0`) serves `{24, 62, 189, 37, 207, 189, 225}` after one busy frame
 Run the separate Unity-enabled ELF through USART1 MSH:
 
 ```sh
-python3 -B tests/renode/run_unity.py --elf aht20-one-shot/renode-unity/rtthread-blue-pill-aht20-unity-renode.elf --out aht20-one-shot/renode/another-unity-run --command aht20_unity --tests 7
+python3 -B tests/renode/run_unity.py --elf archive/aht20-one-shot/renode-unity/rtthread-blue-pill-aht20-unity-renode.elf --out tests/renode/out/another-unity-run --command aht20_unity --tests 7
 ```
 
-The verified run produced `7 Tests 0 Failures 0 Ignored`, `OK`, and the returned `msh >`. Unity ran on the emulated Cortex-M3; the runner only validates the returned transcript. See the raw [`unity.uart`](../../aht20-one-shot/renode/unity-20261130-verified/unity.uart), [`summary.json`](../../aht20-one-shot/renode/unity-20261130-verified/summary.json), [`monitor.log`](../../aht20-one-shot/renode/unity-20261130-verified/monitor.log), and generated [`run.resc`](../../aht20-one-shot/renode/unity-20261130-verified/run.resc).
+The verified run produced `7 Tests 0 Failures 0 Ignored`, `OK`, and the returned `msh >`. Unity ran on the emulated Cortex-M3; the runner only validates the returned transcript. The local `aht20-one-shot/renode/unity-20261130-verified/` run held `unity.uart`, `summary.json`, `monitor.log` and `run.resc`; these are not part of the checkout.
 
 ## Simulation scope
 

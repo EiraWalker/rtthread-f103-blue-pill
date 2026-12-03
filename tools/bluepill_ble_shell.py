@@ -31,6 +31,7 @@ TX = '0000ffe2-0000-1000-8000-00805f9b34fb'
 SERVICE = '0000ffe0-0000-1000-8000-00805f9b34fb'
 ADDRESS_FILE = Path(__file__).with_suffix('.address')
 DEFAULT_SCAN_TIMEOUT = 60.0
+MAX_TELEMETRY_BYTES = 1024  # Includes the terminating LF.
 
 
 def mac(key, data):
@@ -70,16 +71,18 @@ class Records:
                 elif self.buf[0] == ord('@'):
                     end = self.buf.find(b'\n')
                     if end < 0:
-                        if len(self.buf) > 1024:
+                        if len(self.buf) > MAX_TELEMETRY_BYTES:
                             raise ValueError('Overlong telemetry record')
                         return
+                    if end + 1 > MAX_TELEMETRY_BYTES:
+                        raise ValueError('Overlong telemetry record')
+                    if not self.buf.startswith(b'@AIR '):
+                        raise ValueError('Invalid telemetry record')
                     p = bytes(self.buf[:end+1])
                     del self.buf[:end+1]
-                    if len(p) > 1024 or not p.startswith(b'@AIR '):
-                        raise ValueError('Invalid telemetry record')
                     if self.telemetry:
                         # Telemetry is unauthenticated; never emit raw control characters.
-                        print('\n[telemetry, unverified]', repr(p.decode('ascii', errors='replace').rstrip()), flush=True)
+                        print('\n[telemetry, unverified]', ascii(p.decode('ascii', errors='replace').rstrip()), flush=True)
                 else:
                     raise ValueError(f'Unexpected record prefix: {self.buf[0]:02x}')
         except Exception as exc:
@@ -243,24 +246,36 @@ def target_address(address):
     return address.upper()
 
 
-async def discover(address=None, timeout=DEFAULT_SCAN_TIMEOUT):
-    target = target_address(address)
+def print_discovered_device(device):
+    # The peripheral controls its name. Keep it on one terminal-safe line.
+    label = ascii(device.name)[1:-1] if device.name else 'BLE device'
+    address = ascii(device.address)[1:-1]
+    print(f'Found {label} ({address})')
+
+
+async def scan_for_address(target, timeout=DEFAULT_SCAN_TIMEOUT):
+    if not target or not target.strip():
+        raise ValueError('An explicit BLE address is required')
     expected = target.casefold()
+    label = ascii(target)[1:-1]
     # Keep the scanner listening across delayed advertisements after disconnect.
     # Windows may omit the name, and FFE0 is shared by unrelated radios.
-    print(f'Scanning for BLE device ({target}) for up to {timeout:g} seconds...', flush=True)
+    print(f'Scanning for BLE device ({label}) for up to {timeout:g} seconds...', flush=True)
     device = await BleakScanner.find_device_by_filter(
         lambda d, _adv: d.address.casefold() == expected, timeout=timeout)
     if device is None:
-        raise RuntimeError(f'{target} not found after {timeout:g} seconds of scanning; '
+        raise RuntimeError(f'{label} not found after {timeout:g} seconds of scanning; '
                            'check advertising, disconnect other BLE clients, or specify --address for another board')
     return device
 
 
+async def discover(address=None, timeout=DEFAULT_SCAN_TIMEOUT):
+    return await scan_for_address(target_address(address), timeout)
+
+
 async def run(args, key):
     dev = await discover(args.address, args.scan_timeout)
-    label = dev.name or 'BLE device'
-    print(f'Found {label} ({dev.address})')
+    print_discovered_device(dev)
     records = Records(args.telemetry)
     disconnected = asyncio.Event()
     async with BleakClient(dev, timeout=20.0, disconnected_callback=lambda _: disconnected.set()) as client:

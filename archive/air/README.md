@@ -1,6 +1,6 @@
 # Blue Pill `air` firmware
 
-The physical Blue Pill has **128 KiB of verified usable Flash**; see [`flashinfo-128k/capacity-verification.json`](../flashinfo-128k/capacity-verification.json). This standard RT-Thread build links and tests within the lower 64 KiB for compatibility with nominal STM32F103C8 targets. Its 63,800-byte image passed 30/30 Renode integration checks plus the FinSH console handoff test. On December 2, 2026 it was installed over SWD: independent readback matched the complete image, pages 63–127 were unchanged, and the RT-Thread tick advanced after reset. The local receipt is `board-deployment/20261202-054815-871710-standard/receipt.json`, separate from the preceding Nano deployment. Physical USB enumeration, MSH, and sensor readings remain unverified.
+The physical Blue Pill has **128 KiB of verified usable Flash**; see [the capacity check notes](../../README.md#rollback-flashinfo-msh-command-with-128-kib-linker-region). This standard RT-Thread build links and tests within the lower 64 KiB for compatibility with nominal STM32F103C8 targets. Its 63,800-byte image passed 30/30 Renode integration checks plus the FinSH console handoff test. On December 2, 2026 it was installed over SWD: independent readback matched the complete image, pages 63–127 were unchanged, and the RT-Thread tick advanced after reset. The local receipt is `board-deployment/20261202-054815-871710-standard/receipt.json`, separate from the preceding Nano deployment. Physical USB enumeration, MSH, and sensor readings remain unverified.
 
 ## MSH
 
@@ -24,8 +24,9 @@ In `workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/applications/`, `driv
 
 ## Renode acceptance (PowerShell)
 
+From the repository root:
+
 ```powershell
-Set-Location 'E:\EmbeddedLearning\rtthread-f103-blue-pill'
 python .\tests\renode-air\run.py
 ```
 
@@ -43,6 +44,6 @@ Connect to the virtual USART1 from the **Renode Monitor** in the original termin
 uart_connect sysbus.usart1
 ```
 
-Press Enter if the `msh >` prompt is not visible yet. Type `air`, `air sensor`, `air classify`, `air help` or `air watch` directly in MSH. Press Escape twice to leave the UART connection, then type `quit` at the Monitor to exit. The default simulated readings are 22.64 C, 24.51 %RH and 522 ppm. Alternative fixtures and debugging steps are in [tests/renode-air/README.md](../tests/renode-air/README.md).
+Press Enter if the `msh >` prompt is not visible yet. Type `air`, `air sensor`, `air classify`, `air help` or `air watch` directly in MSH. Press Escape twice to leave the UART connection, then type `quit` at the Monitor to exit. The default simulated readings are 22.64 C, 24.51 %RH and 522 ppm. Alternative fixtures and debugging steps are in [tests/renode-air/README.md](../../tests/renode-air/README.md).
 
 See the Renode runner's `summary.json` and raw `air-default.uart` for the current dashboard check. When a terminal viewer cannot render ANSI, the automated suite still validates the exact color/reset bytes and the visible column widths from the emulated USART1 stream.

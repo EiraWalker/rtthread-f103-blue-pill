@@ -1,4 +1,5 @@
 """Verify and freeze the combined Blue Pill release image; never write a board."""
+import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -12,11 +13,12 @@ OPS = Path(__file__).absolute().parents[1]
 WORK = OPS / 'workspace'
 BSP = WORK / 'rt-thread-temp/bsp/stm32/stm32f103-blue-pill'
 TOOLS = WORK / 'toolchain/bin'
-OUT = OPS / 'sc8-aht20'
+ARCHIVE = OPS / 'archive'
+FROZEN = ARCHIVE / 'sc8-aht20'
 SCRATCH = Path('E:/AI-Agent/Hermes/cache/scratch')
 BASENAME = 'rtthread-blue-pill-st-cdc-sc8-aht20'
 AHT20_SOFTWARE_SHA256 = '786a2821868c33ad6ed15fecc98526b725888568767de739a0e1d6032d8c6a12'
-BASE_ELF = OPS / 'aht20-one-shot/rtthread-nano-msh-stm32f103c8-st-cdc-aht20-once.elf'
+BASE_ELF = OPS / 'archive/aht20-one-shot/rtthread-nano-msh-stm32f103c8-st-cdc-aht20-once.elf'
 
 
 def tool(name, *args):
@@ -37,6 +39,12 @@ def digest(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, help='fresh directory outside archive/ (default: under tests/out/)')
+    args = parser.parse_args()
+    out = args.out.resolve() if args.out else None
+    if out is not None and (out.is_relative_to(ARCHIVE) or out.exists()):
+        parser.error('--out must be a fresh directory outside archive/')
     elf, binary = BSP / 'rt-thread.elf', BSP / 'rtthread.bin'
     apps = BSP / 'applications'
     sources = [apps / 'aht20_once.c', apps / 'sc8_co2_once.c',
@@ -58,22 +66,27 @@ def main():
         derived = Path(tmp) / 'from-elf.bin'
         tool('objcopy', '-O', 'binary', elf, derived)
         assert derived.read_bytes() == raw, 'ELF/BIN load image differs'
-    OUT.mkdir(exist_ok=True)
+    files = {f'{BASENAME}.elf': elf, f'{BASENAME}.bin': binary}
+    for name, src in files.items():
+        assert (FROZEN / name).read_bytes() == src.read_bytes(), f'build differs from frozen {name}'
+    if out is None:
+        base = OPS / 'tests/out'
+        base.mkdir(parents=True, exist_ok=True)
+        out = Path(tempfile.mkdtemp(prefix='sc8-image-', dir=base))
+    else:
+        out.mkdir(parents=True, exist_ok=False)
     frozen = {}
-    for source, ext in ((elf, 'elf'), (binary, 'bin')):
-        dest = OUT / f'{BASENAME}.{ext}'
-        if dest.exists():
-            assert dest.read_bytes() == source.read_bytes(), f'candidate frozen at different bytes: {dest}'
-        else:
-            shutil.copyfile(source, dest)
+    for name, source in files.items():
+        dest = out / name
+        shutil.copyfile(source, dest)
         assert dest.read_bytes() == source.read_bytes()
-        frozen[ext] = {'file': dest.name, 'sha256': digest(dest)}
+        frozen[dest.suffix[1:]] = {'file': dest.name, 'sha256': digest(dest)}
     receipt = {'artifacts': frozen, 'bin_size': len(raw), 'reset_vector': f'{reset:#010x}',
                'msh_commands': sorted(exports(new)), 'static_sram_unchanged': True,
                'original_aht20_source_unchanged': True,
                'input_sha256': {p.relative_to(BSP).as_posix(): digest(p) for p in sources},
                'verification': 'build/image only'}
-    report = OUT / 'image-verification.json'
+    report = out / 'image-verification.json'
     report.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(receipt, indent=2))
     print(report)

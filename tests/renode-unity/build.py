@@ -75,7 +75,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--unity', type=Path, default=UNITY)
     parser.add_argument('--fetch', action='store_true', help='fetch exact Unity revision if absent')
-    parser.add_argument('--out', type=Path, default=OPS / 'aht20-one-shot/renode-unity')
+    parser.add_argument('--out', type=Path, default=HERE / 'out/unity')
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)

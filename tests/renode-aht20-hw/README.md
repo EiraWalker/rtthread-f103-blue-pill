@@ -8,9 +8,9 @@ From the project root, rerun the release suite on the frozen `sc8-aht20` ELF:
 python tests/renode-aht20-hw/run.py release
 ```
 
-The runner checks the frozen release digest; evidence packets include the actual ELF/BIN digests, Renode version, raw USART1 output and model/monitor logs. You can use `run.py unity --elf PATH` with an existing historical Unity ELF. To rebuild it, `build_unity.py` requires a historical BSP containing both standalone AHT20 commands, not the current `air` BSP.
+The runner loads the frozen ELF from `archive/sc8-aht20/`, checks its digest, and writes new runs under `tests/renode-aht20-hw/out/` by default; evidence packets include the actual ELF/BIN digests, Renode version, raw USART1 output and model/monitor logs. You can use `run.py unity --elf PATH` with an existing historical Unity ELF. To rebuild it, `build_unity.py` requires a historical BSP containing both standalone AHT20 commands, not the current `air` BSP.
 
-## Results
+## Historical results (untracked evidence paths)
 
 - `co2-aht20/renode-aht20-hw/unity-pass/summary.json`: **9/9 Cortex-M3 Unity tests passed**, through the actual MSH dispatcher. The corresponding build manifest is in `unity-build-2/`.
 - `sc8-aht20/renode-aht20-hw/release-dadsvs6v/summary.json`: **12/12 release cases passed**, with the exact `sc8-aht20` release ELF over virtual USART1. `aht20` succeeded before and after the hardware cases, and every tested command returned the MSH prompt.

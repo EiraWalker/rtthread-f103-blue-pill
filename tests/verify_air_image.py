@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 from verify_sensor_image import BSP, OPS, digest, exports, symbols, tool
 
-AIR = OPS / 'air'
+AIR = OPS / 'archive/air'
 NAME = 'rtthread-blue-pill-air'
 NANO_COMMIT = 'dc1b25035238a13b666fb0091b33684f2cb5a56e'
 NANO_SHA = '8f75d4b1470855e832e7349ff01bd8dd885c99037ea2b2f00336b676562847fe'
@@ -142,7 +142,7 @@ def linked_owners(map_text, syms):
 
 
 def freeze(elf, binary, link_map, rt_root, out):
-    require(not out.exists() and not out.is_relative_to(AIR), 'Use a fresh output directory outside historical air/')
+    require(not out.exists() and not out.is_relative_to(AIR), 'Use a fresh output directory outside archive/air/')
     baseline = subprocess.check_output(['git', '-C', str(OPS), 'show', f'{NANO_COMMIT}:air/{NAME}.elf'], timeout=15)
     require(sha256(baseline).hexdigest() == NANO_SHA, 'Frozen Nano baseline identity changed')
     elf_raw = elf.read_bytes()
@@ -201,7 +201,7 @@ def main():
     parser.add_argument('--map', type=Path, default=BSP / 'rt-thread.map')
     parser.add_argument('--rt-root', type=Path, default=RT_ROOT,
                         help='RT-Thread tree to record; supply the parent build’s frozen input tree')
-    parser.add_argument('--out', type=Path, required=True, help='fresh receipt directory outside air/')
+    parser.add_argument('--out', type=Path, required=True, help='fresh receipt directory outside archive/air/')
     args = parser.parse_args()
     try:
         freeze(args.elf.resolve(), args.bin.resolve(), args.map.resolve(), args.rt_root.resolve(), args.out.resolve())

@@ -14,7 +14,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-FIRMWARE = ROOT / "aht20-one-shot" / "rtthread-nano-msh-stm32f103c8-st-cdc-aht20-once.elf"
+FIRMWARE = ROOT / "archive/aht20-one-shot" / "rtthread-nano-msh-stm32f103c8-st-cdc-aht20-once.elf"
 ELF_SHA256 = "08eb2615de71414c14f34b500b971e125428fdf8668ce0b8ec55d96cddd2651a"
 TOOL = ROOT / "workspace" / "renode-tooling" / "renode_1.17.1-portable" / "Renode.exe"
 MODELS = ("BluePillRcc.cs", "BluePillAdc.cs", "Aht20Fixture.cs", "BluePillAht20Port.cs", "Aht20TestControl.cs")
@@ -216,7 +216,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--renode", type=Path, default=TOOL, help="Path to the Renode 1.17.1 executable")
     out_group = parser.add_mutually_exclusive_group()
-    out_group.add_argument("--out", type=Path, help="New evidence directory (default: unique directory under aht20-one-shot/renode)")
+    out_group.add_argument("--out", type=Path, help="New evidence directory (default: unique directory under tests/renode/out)")
     out_group.add_argument("--verify-existing", type=Path, help="Recheck a run's receipt, monitor log and UART transcripts without running Renode")
     args = parser.parse_args()
     if args.verify_existing is not None:
@@ -224,7 +224,7 @@ def main():
     elif args.out is not None:
         out = args.out.resolve()
     else:
-        base = ROOT / "aht20-one-shot" / "renode"
+        base = HERE / "out"
         base.mkdir(exist_ok=True)
         out = Path(tempfile.mkdtemp(prefix="run-", dir=base))
     try:

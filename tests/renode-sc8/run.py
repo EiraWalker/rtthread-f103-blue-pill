@@ -14,7 +14,7 @@ sys.path.insert(0, str(OLD))
 import run_tests as base
 
 ROOT = base.ROOT
-RELEASE = ROOT / 'sc8-aht20' / 'rtthread-blue-pill-st-cdc-sc8-aht20.elf'
+RELEASE = ROOT / 'archive/sc8-aht20' / 'rtthread-blue-pill-st-cdc-sc8-aht20.elf'
 UNITY_ELF = 'rtthread-blue-pill-sc8-unity-renode.elf'
 UNITY_NAMES = (
     'test_query_datasheet_reply', 'test_usage_sends_nothing', 'test_6000_is_success_with_warning',

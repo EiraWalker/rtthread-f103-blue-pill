@@ -16,8 +16,8 @@ sys.path.insert(0, str(LEGACY))
 from run_tests import (MODELS, TOOL, VERSION, PROMPT, capture_uart, close_uart,
                        digest, monitor_path, rx_line)
 
-OUT = ROOT / 'sc8-aht20/renode-aht20-hw'
-RELEASE = OUT.parent / 'rtthread-blue-pill-st-cdc-sc8-aht20.elf'
+OUT = HERE / 'out'
+RELEASE = ROOT / 'archive/sc8-aht20' / 'rtthread-blue-pill-st-cdc-sc8-aht20.elf'
 RELEASE_SHA = '4038ffa52a2a2689a5100d1a8f802968916d1edf6db6e9ba81eaab7e44b1d3b8'
 BUILD_NAME = 'rtthread-blue-pill-aht20-hw-unity-renode.elf'
 MODELS = [*(LEGACY / name for name in MODELS), HERE / 'Aht20I2cSensor.cs']

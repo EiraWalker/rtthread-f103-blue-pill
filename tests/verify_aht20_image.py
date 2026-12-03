@@ -1,4 +1,5 @@
 """Verify and freeze the Blue Pill AHT20 candidate, without touching the board."""
+import argparse
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -11,8 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT / 'workspace'
 BSP = WORKSPACE / 'rt-thread-temp/bsp/stm32/stm32f103-blue-pill'
 TOOLS = WORKSPACE / 'toolchain/bin'
-BASE = ROOT / 'flashinfo-128k/rtthread-nano-msh-stm32f103c8-st-cdc-flashinfo-128k.elf'
-OUT = ROOT / 'aht20-one-shot'
+BASE = ROOT / 'archive/flashinfo-128k/rtthread-nano-msh-stm32f103c8-st-cdc-flashinfo-128k.elf'
+ARCHIVE = ROOT / 'archive'
+FROZEN = ARCHIVE / 'aht20-one-shot'
 NAME = 'rtthread-nano-msh-stm32f103c8-st-cdc-aht20-once'
 
 
@@ -30,6 +32,12 @@ def exports(sym):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, help='fresh directory outside archive/ (default: under tests/out/)')
+    args = parser.parse_args()
+    out = args.out.resolve() if args.out else None
+    if out is not None and (out.is_relative_to(ARCHIVE) or out.exists()):
+        parser.error('--out must be a fresh directory outside archive/')
     baseline = symbols(BASE)
     elf = BSP / 'rt-thread.elf'
     binary = BSP / 'rtthread.bin'
@@ -52,16 +60,22 @@ def main():
     report = (f'PASS: image {len(image)} bytes; SHA-256 {sha256(image).hexdigest()}\n'
               f'PASS: MSH {", ".join(sorted(exports(actual)))}\n'
               f'PASS: ELF matches BIN; reset vector {reset:#010x}; unchanged static SRAM layout\n')
-    OUT.mkdir(exist_ok=True)
-    for src, dst in ((elf, OUT / f'{NAME}.elf'), (binary, OUT / f'{NAME}.bin')):
-        if dst.exists():
-            assert dst.read_bytes() == src.read_bytes(), f'refusing to overwrite a different candidate: {dst}'
-        else:
-            shutil.copyfile(src, dst)
+    files = {f'{NAME}.elf': elf, f'{NAME}.bin': binary}
+    for name, src in files.items():
+        assert (FROZEN / name).read_bytes() == src.read_bytes(), f'build differs from frozen {name}'
+    if out is None:
+        base = ROOT / 'tests/out'
+        base.mkdir(parents=True, exist_ok=True)
+        out = Path(tempfile.mkdtemp(prefix='aht20-image-', dir=base))
+    else:
+        out.mkdir(parents=True, exist_ok=False)
+    for name, src in files.items():
+        dst = out / name
+        shutil.copyfile(src, dst)
         assert dst.read_bytes() == src.read_bytes(), dst
-    (OUT / 'image-verification.log').write_text(report, encoding='utf-8')
+    (out / 'image-verification.log').write_text(report, encoding='utf-8')
     print(report, end='')
-    print(OUT / f'{NAME}.bin')
+    print(out / f'{NAME}.bin')
 
 
 if __name__ == '__main__':

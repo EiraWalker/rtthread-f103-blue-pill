@@ -16,7 +16,7 @@ sys.dont_write_bytecode = True
 from acceptance import (COMMANDS, command_body, monitor_reports, verify_aht_bus,
                         verify_dashboard, verify_help, verify_standard_boot)
 from run import SC8_RUNNER, base, flash_padding, sc8
-AIR = base.ROOT / 'air'
+AIR = base.ROOT / 'archive/air'
 INITIAL = (AIR / 'initial-candidate/rtthread-blue-pill-air.elf',
            '96131cacb12f493560e586ea039904ace368e6853f4240bbd49f69ba3c80d998')
 FINAL = AIR / 'rtthread-blue-pill-air.elf'
@@ -151,7 +151,7 @@ def run(image, out, override, expected, renode, background=False, nm=None):
     padding = flash_padding(elf)
     version = subprocess.check_output([str(renode), '--version'], text=True, timeout=15).strip()
     sc8.fail(version.splitlines() and version.splitlines()[0] == base.VERSION, f'Wrong Renode: {version!r}')
-    sc8.fail(not out.is_relative_to(AIR), 'Write fresh evidence outside historical air/')
+    sc8.fail(not out.is_relative_to(AIR), 'Write fresh evidence outside archive/air/')
     out.mkdir(parents=True, exist_ok=False)
     (out / 'symbols.txt').write_bytes(nm_raw)
     (out / 'program-headers.txt').write_bytes(headers)
@@ -187,8 +187,8 @@ def run(image, out, override, expected, renode, background=False, nm=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', choices=IMAGES)
-    parser.add_argument('--out', required=True, type=Path, help='new evidence directory outside air/')
-    parser.add_argument('--elf', type=Path, help='explicit final candidate ELF instead of air/ artifact')
+    parser.add_argument('--out', required=True, type=Path, help='new evidence directory outside archive/air/')
+    parser.add_argument('--elf', type=Path, help='explicit final candidate ELF instead of archive/air/ artifact')
     parser.add_argument('--expect-sha256', help='required with an explicit ELF')
     parser.add_argument('--renode', type=Path, default=base.TOOL)
     parser.add_argument('--nm', type=Path, help='arm-none-eabi-nm executable; readelf must be alongside it')
