@@ -53,7 +53,7 @@ def load_frames(data, key, seq=1):
     return payloads
 
 
-def build_script(elf, out, active_low=False):
+def auth_machine(elf, out):
     platform = out / 'auth.repl'
     repl = (ROOT / 'tests/renode/blue-pill.repl').read_text()
     repl = repl.replace('size: 0x10000', 'size: 0x20000', 1)
@@ -73,18 +73,33 @@ def build_script(elf, out, active_low=False):
     for i in range(0, 12, 4):
         script += [f'sysbus WriteDoubleWord {0x1ffff7e8 + i:#x} {int.from_bytes(UID[i:i+4], "little"):#x}']
     script += air.fixture_commands('ready')
+    return script
 
-    def delay(s):
-        return f'emulation RunFor "{s}"'
 
-    def inp(port, data):
-        return [cmd for byte in data for cmd in (f'sysbus.usart{port} WriteChar {byte:#04x}', delay('0.002'))]
+def delay(s):
+    return f'emulation RunFor "{s}"'
+
+
+def inp(port, data):
+    return [cmd for byte in data for cmd in (f'sysbus.usart{port} WriteChar {byte:#04x}', delay('0.002'))]
+
+
+def capture_phase(script, out, name, *steps):
+    paths = [out / f'{name}.uart', out / f'{name}.ble.uart']
+    script.extend(f'sysbus.usart{port} CreateFileBackend {base.monitor_path(path)} true' for port, path in zip((1, 3), paths))
+    script.extend(steps)
+    script.extend(f'sysbus.usart{port} CloseFileBackend {base.monitor_path(path)}' for port, path in zip((1, 3), paths))
+
+
+def link_levels(active_low):
+    return (f'sysbus.gpioPortB SetBleLink {str(level).lower()}' for level in (not active_low, active_low))
+
+
+def build_script(elf, out, active_low=False):
+    script = auth_machine(elf, out)
 
     def phase(name, *steps):
-        paths = [out / f'{name}.uart', out / f'{name}.ble.uart']
-        script.extend(f'sysbus.usart{port} CreateFileBackend {base.monitor_path(path)} true' for port, path in zip((1, 3), paths))
-        script.extend(steps)
-        script.extend(f'sysbus.usart{port} CloseFileBackend {base.monitor_path(path)}' for port, path in zip((1, 3), paths))
+        capture_phase(script, out, name, *steps)
 
     def pb4_regs(stage):
         return [f'echo "PB4_{stage}_BEGIN"', *(f'sysbus ReadDoubleWord {reg:#010x}' for reg in PB4_REGS),
@@ -97,8 +112,7 @@ def build_script(elf, out, active_low=False):
     retry = exchange(3, 3, bytes(range(0x60, 0x70)))
     after_timeout = exchange(3, 4, bytes(range(0x70, 0x80)))
     after_close = exchange(3, 5, bytes(range(0x80, 0x90)))
-    up, down = (f'sysbus.gpioPortB SetBleLink {str(level).lower()}'
-                for level in (not active_low, active_low))
+    up, down = link_levels(active_low)
     phase('boot', down, delay('0.300'))
     phase('legacy-rejected', *inp(1, b'ble msh on\r'), delay('0.100'), up, delay('0.025'),
           *inp(3, b'\x1dhelp\r' + a[0]), delay('0.100'))
@@ -195,12 +209,27 @@ def main():
     parser.add_argument('--pb4-active-low', action='store_true', help='model inverted wiring at STM32 PB4')
     parser.add_argument('--require-async-aggregation', action='store_true',
                         help='fail if the FinSH echo burst is sent as one authenticated frame per byte')
+    parser.add_argument('--session-idle-ms', type=int, metavar='MS',
+                        help='run only session idle acceptance against this configured timeout '
+                             '(0 for disabled; otherwise at least 6000 for the 5 s dashboard period)')
+    parser.add_argument('--session-idle-nm', type=Path, metavar='NM',
+                        help='with --session-idle-ms 0, resolve rt_tick from the verified ELF to advance the quiet wait')
     args = parser.parse_args()
+    if args.session_idle_nm and args.session_idle_ms != 0:
+        parser.error('--session-idle-nm requires --session-idle-ms 0')
+    if args.session_idle_ms is not None:
+        if args.session_idle_ms != 0 and args.session_idle_ms < 6000:
+            parser.error('--session-idle-ms must be 0 or at least 6000')
+        if args.require_async_aggregation:
+            parser.error('--session-idle-ms cannot be combined with --require-async-aggregation')
     elf, out = args.elf.resolve(), args.out.resolve()
     sha = hashlib.sha256(elf.read_bytes()).hexdigest()
     if sha != args.expect_sha256:
         parser.error('ELF SHA-256 does not match --expect-sha256')
     padding = air.flash_padding(elf, flash_kib=128)
+    if args.session_idle_ms is not None:
+        import session_idle
+        return 0 if session_idle.run(sys.modules[__name__], elf, out, args, sha, padding) else 1
     out.mkdir(parents=True)
     script, (a, b, c, abandoned, retry, after_close, after_timeout) = build_script(elf, out, args.pb4_active_low)
     program = out / 'run.resc'
@@ -356,4 +385,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
