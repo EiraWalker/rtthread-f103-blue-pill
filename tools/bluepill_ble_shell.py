@@ -111,7 +111,6 @@ class Session:
             raise RuntimeError('FFE1 is not writable')
         self.c2s = self.s2c = None
         self.seq_in = self.seq_out = 1
-        self.last_tx = None
 
     async def send(self, p):
         # Preserve the chunk size and pacing of the real-board smoke test.
@@ -138,7 +137,6 @@ class Session:
         finish = verify(await self.records.get(3), 4, 32)
         if not hmac.compare_digest(finish, mac(self.s2c, b'finished'+transcript)):
             raise RuntimeError('DONE HMAC mismatch')
-        self.last_tx = asyncio.get_running_loop().time()
         print('Authentication OK')
 
     def decode(self, p):
@@ -158,7 +156,6 @@ class Session:
             p = header(0x10, 8+len(chunk)+16) + self.seq_out.to_bytes(8,'big') + chunk
             await self.send(p+mac(self.c2s,p)[:16])
             self.seq_out += 1
-            self.last_tx = asyncio.get_running_loop().time()
 
 
 SPECIAL = {'H': b'\x1b[A', 'P': b'\x1b[B', 'M': b'\x1b[C', 'K': b'\x1b[D',
@@ -197,8 +194,6 @@ async def keyboard(session):
     import msvcrt
     extended = False
     while True:
-        if asyncio.get_running_loop().time() - session.last_tx >= 300:
-            raise TimeoutError('Five-minute BPM1 idle limit reached; reconnect to authenticate again')
         data = bytearray()
         while len(data) < 48 and msvcrt.kbhit():
             ch = msvcrt.getwch()
