@@ -17,10 +17,24 @@ buildscript {
 
 apply from: "variables.gradle"
 
+subprojects { module ->
+    // Keep SDK selection consistent for the app and Capacitor's native plugins.
+    ['com.android.application', 'com.android.library'].each { pluginId ->
+        module.pluginManager.withPlugin(pluginId) {
+            module.extensions.getByName('android').buildToolsVersion = '36.0.0'
+        }
+    }
+}
+
 allprojects {
     repositories {
         google()
         mavenCentral()
+        // The app also resolves the USB plugin's transitive native AAR at runtime.
+        maven {
+            url 'https://jitpack.io'
+            content { includeModule('com.github.mik3y', 'usb-serial-for-android') }
+        }
     }
 }
 

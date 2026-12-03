@@ -1,10 +1,6 @@
-# shell-client — development environment
+# Blue Pill Shell
 
-General-purpose Web/Android BLE Shell client workspace for devices implementing
-BPM (Blue Pill Messaging Protocol), initially Blue Pill + DX32-PM1AT.
-The client is not tied to the humidifier or any other device-specific application. **Only the toolchain is set up here.** There is no BLE client yet:
-`src/main.ts` is a placeholder page that prints the detected platform so the build
-chain can be exercised.
+One TypeScript/xterm.js client for Web and Android. It starts in `local />` without hardware, connects to the Blue Pill over authenticated BPM1 BLE, or opens USB CDC and USB-UART as raw serial streams. The Python client remains a protocol reference and fallback.
 
 The current device-side shell contract is [BLE-AUTH.md](../BLE-AUTH.md)
 (BPM1, version 1 of Blue Pill Messaging Protocol: PSK authentication and authenticated data frames). See
@@ -15,13 +11,13 @@ raw-shell arm/claim instructions describe historical firmware only.
 
 ```
 shell-client/
-├── index.html            placeholder page loaded by Vite and Capacitor
-├── src/main.ts           placeholder: platform / Web Bluetooth detection
+├── index.html            same page loaded by Vite and Capacitor
+├── src/                  local shell, routing, protocol, transport and vault
 ├── vite.config.ts        Vite 8 + Vitest config, base './' for the WebView
 ├── capacitor.config.ts   appId com.eirawalker.shell, webDir dist
 ├── tsconfig.json         strict TypeScript, no emit (Vite does the transpile)
 ├── android/              generated Capacitor 8 Android project (commit it)
-├── tests/                (empty) Vitest picks up tests/**/*.test.ts
+├── tests/                Vitest protocol, transport, credentials and shell tests
 └── package.json          pinned versions, scripts
 ```
 
@@ -40,8 +36,7 @@ shell-client/
 | `vitest` (dev) | 5.1.2 |
 | `@types/web-bluetooth` (dev) | 0.0.22 |
 
-Capacitor 9.x is the current latest; this workspace stays on 8.6.3 as requested,
-and `@capacitor-community/bluetooth-le` 8.3.0 declares `@capacitor/core >= 8.0.0`.
+Android USB uses `@leeskies/capacitor-usb-serial@0.2.0` (Capacitor 8 peer range) and the pinned `usb-serial-for-android` 3.10.0 driver from JitPack. Both are MIT-licensed; their notices are included in the Web build and APK. `npm ci` applies a version-checked patch to the native bridge so that closing an idle reader cannot invalidate a newly opened port. It does not replace either USB driver. If using `npm ci --ignore-scripts`, apply the bridge patch explicitly with `npm run postinstall` before building Android.
 
 ## Commands
 
@@ -49,32 +44,39 @@ and `@capacitor-community/bluetooth-le` 8.3.0 declares `@capacitor/core >= 8.0.0
 npm ci                 # restore exact dependencies from package-lock.json
 npm run dev            # Vite dev server on http://localhost:5173
 npm run build          # tsc --noEmit, then vite build into dist/
-npm test               # Vitest (no test files yet, exits 0)
+npm test               # offline Vitest tests
 npm run cap:sync       # build, then copy dist/ and plugins into android/
 npm run cap:open       # open the Android project in Android Studio
 npm run cap:run        # build and install on a connected device
 ```
-## Android toolchain status on this machine
+Use Chrome/Edge on HTTPS or localhost for Web Bluetooth, Web Serial and Web Crypto. The browser device chooser requires a user gesture; use the toolbar if Enter does not open it. Android uses native plugins rather than browser hardware APIs. There is no backend.
 
-Verified with real runs, not assumed:
+## Usage
 
-- Node 22.17.1 and npm 11.11.0: OK (`vite build`, `cap add/sync` succeed).
-- JDK: only `D:\jdk` (Microsoft OpenJDK **25.0.2**) is installed.
-  `gradlew --version` starts, but `gradlew assembleDebug` fails with
-  `Unsupported class file major version 69` — Gradle 8.14.3 / AGP 8.13 cannot
-  compile with Java 25. **Install JDK 21** and point `JAVA_HOME` at it.
-- Android SDK: not installed (`ANDROID_HOME`/`ANDROID_SDK_ROOT` unset,
-  `%LOCALAPPDATA%\Android\Sdk` absent). The project needs platform 36 and
-  build-tools 36 (`compileSdkVersion = 36`, `targetSdkVersion = 36`, minSdk 24).
-- No APK has been built or installed yet, so nothing here is device-verified.
+- Type `help`, `help key`, `help connect`, `status`, `devices` or `clear`. Tab completes commands; arrow keys edit the line or recall command names without arguments.
+- **Credentials:** `key generate [name]`, `key import [name]`, `key list`, `key unlock [name]`, `key lock`, `key export [name]`, `key replace [name]`, `key passwd [name]`, `key delete [name]`. Enter secrets only in the hidden dialogs, never as command arguments. Export requires the password and explicit confirmation, and uses a temporary dialog outside terminal history. Provision generated keys manually on the board's trusted console.
+- **BLE:** Unlock a named key, then run `connect ble` or click **Connect BLE**. Select the DX32. Only authenticated output is displayed and input is enabled after the native MSH prompt. BPM1 does not encrypt traffic. `@AIR` records are isolated and discarded. A bound UID must match the authenticated board. For boards that report all zeros, leave the binding blank: a valid PSK still works, with a warning that the UID is not unique. The firmware controls session inactivity. If it revokes the session without dropping BLE, return to local and reconnect.
+- **Serial:** Run `connect serial` or click **Connect Serial**. Choose a browser port or an attached Android OTG device and approve OS access. The default is 115200, 8N1, no flow control, DTR/RTS off. Some OS/adapter combinations may pulse lines when opening; do not wire them to reset while testing. Unsupported flow-control/line settings are rejected. Press Enter for the board prompt if necessary.
+- **Return to local:** Ctrl+] or **Return to local** closes the physical link without sending Ctrl+] to the device. Detach or link errors also return to `local />`. The touch toolbar offers Ctrl+C, Tab, Esc and arrows.
 
-Suggested install once approved:
+The IndexedDB vault stores only encrypted PSKs, using versioned metadata, PBKDF2-SHA256 and AES-256-GCM. The Web origin and Android app use separate storage. Neither protects against a compromised client or guarantees memory erasure. Do not share a copied plaintext key.
+
+## Android build and acceptance
+
+Set `JAVA_HOME` to JDK 21 and `ANDROID_HOME` to an SDK with platform 36 and Build Tools 36.0.0. The Gradle project pins those Build Tools for the app and native plugins. From this directory on Windows:
 
 ```powershell
-winget install --id Microsoft.OpenJDK.21 -e
-# then, with command-line tools in place:
-sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+npm run cap:sync
+.\android\gradlew.bat -p android :app:assembleDebug
 ```
+
+The debug artifact is `android/app/build/outputs/apk/debug/app-debug.apk`. To run the USB bridge lifecycle tests with fake Android USB devices:
+
+```powershell
+.\android\gradlew.bat -p android -I "$PWD/tests/android-usb-serial/usb-serial-tests.init.gradle" :leeskies-capacitor-usb-serial:testDebugUnitTest --tests '*UsbSerialLifecycleTest'
+```
+
+A successful build does not establish OTG, radio, or actual board console behavior. Test USB CDC and CH340 separately on Windows Chrome/Edge and Android OTG, then test BLE authentication, `air watch`, Ctrl+C, and disconnect/reconnect with the board.
 
 ## Notes
 
