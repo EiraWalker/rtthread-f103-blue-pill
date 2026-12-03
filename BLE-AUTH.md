@@ -69,7 +69,11 @@ stateDiagram-v2
     AUTHENTICATED --> UNAUTHENTICATED: Link edge, revocation or configuration change
 ```
 
-Handshake completion deadline: 5 seconds; individual frames: 2 seconds. Authenticated RX idle timeout: 5 minutes. Failures throttle for 1 second, rising to 5 seconds after five consecutive failures (also across link cycling). Saturation of the software UART RX FIFO revokes the session. A record already transmitting on the same link is completed, so the next telemetry line still starts at a record boundary. Retry with a fresh HELLO after cooldown. If the UART write itself fails, both senders stop using that damaged byte stream until the BLE link reconnects. A local revoke also requires a fresh link generation. An already-admitted command is not forcibly killed; cooperative commands such as `air watch` check handoff. BLE authentication grants the normal privileged MSH, not a sandbox for untrusted users.
+Handshake completion deadline: 5 seconds; individual frames: 2 seconds. The authenticated Shell defaults to a 5-minute **session inactivity** timeout. A verified RX frame accepted into the Shell queue or a complete authenticated TX frame sent over UART on the live session restarts the timer. `air watch` can therefore keep the session open without client input. Queued or failed TX, incomplete RX, and independent plaintext `@AIR` telemetry do not count.
+
+Set `BSP_DX32_SESSION_IDLE_MS` (milliseconds) in the DX32 BSP's `menuconfig`, or set `CONFIG_BSP_DX32_SESSION_IDLE_MS=<ms>` in its `.config` and regenerate the header before rebuilding. The default is `300000`; `0` disables only the session inactivity timer, not handshake/frame deadlines or revocation.
+
+Failures throttle for 1 second, rising to 5 seconds after five consecutive failures (also across link cycling). Saturation of the software UART RX FIFO revokes the session. A record already transmitting on the same link is completed, so the next telemetry line still starts at a record boundary. Retry with a fresh HELLO after cooldown. If the UART write itself fails, both senders stop using that damaged byte stream until the BLE link reconnects. A local revoke also requires a fresh link generation. An already-admitted command is not forcibly killed; cooperative commands such as `air watch` check handoff. BLE authentication grants the normal privileged MSH, not a sandbox for untrusted users.
 
 ## Code and persistence
 

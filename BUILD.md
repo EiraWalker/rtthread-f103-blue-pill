@@ -54,6 +54,8 @@ if ($LASTEXITCODE -ne 0) { throw 'BLE firmware build failed' }
 
 Use `BSP_DX32_LINK_ACTIVE_LOW` only for a different board with a physical inverter and verified low-connected/high-disconnected levels. For that custom build, enable the option after applying the recipe's configuration, regenerate `rtconfig.h`, then rebuild. A pin that stays at the same level across connect and disconnect is not evidence of inversion.
 
+To change the authenticated BLE Shell inactivity timer, set `CONFIG_BSP_DX32_SESSION_IDLE_MS` in `.config` before regenerating `rtconfig.h`. It defaults to `300000` ms; `0` disables only this timer. Authenticated RX or completed TX keeps the session active.
+
 The BLE image requires a board with independently verified writable 128 KiB Flash. The linker reserves the last 4 KiB for the credential journal. Do not use mass erase or restore an older journal. See [BLE-AUTH.md](BLE-AUTH.md) for provisioning, the wire contract, and the host and Renode test commands for this image.
 
 ## Provenance and historical resources

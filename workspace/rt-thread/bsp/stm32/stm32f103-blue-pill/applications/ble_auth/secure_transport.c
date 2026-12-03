@@ -10,7 +10,10 @@
 
 #define HANDSHAKE_MS 5000
 #define FRAME_MS 2000
-#define SESSION_IDLE_MS 300000
+#ifndef BSP_DX32_SESSION_IDLE_MS
+#define BSP_DX32_SESSION_IDLE_MS 300000u
+#endif
+#define SESSION_IDLE_MS BSP_DX32_SESSION_IDLE_MS
 #define RX_CAPACITY 128
 #define TX_CAPACITY 256u
 #define TX_FLUSH_TIMEOUT_MS 3u
@@ -52,7 +55,7 @@ static _Alignas(RT_ALIGN_SIZE) rt_uint8_t worker_stack[1408];
 static uint8_t incoming[BP_AUTH_MAX_FRAME], uid[BP_AUTH_UID_SIZE], rx[RX_CAPACITY];
 static unsigned int used, rx_head, rx_count, failures;
 static uint64_t serial;
-static rt_tick_t last_auth, frame_start, failed_at;
+static rt_tick_t last_activity, frame_start, failed_at;
 static rt_uint32_t epoch;
 static volatile rt_uint32_t revoked_epoch;
 static volatile uint32_t generation;
@@ -232,7 +235,7 @@ static bool handshake(uint8_t type, const uint8_t *body)
         hold_until_reconnect = true;
     if (result != RT_EOK)
         return false;
-    last_auth = rt_tick_get();
+    last_activity = rt_tick_get();
     if (type == BP_AUTH_TYPE_PROOF)
     {
         rt_base_t flags = rt_hw_interrupt_disable();
@@ -289,7 +292,7 @@ static bool wire_byte(uint8_t byte, rt_tick_t now)
     if (bp_auth_verify(&auth, incoming, BP_AUTH_HEADER_SIZE + body_len, &payload, &payload_len) != 0 ||
         !enqueue(payload, payload_len))
         return false;
-    last_auth = now;
+    last_activity = rt_tick_get();
     return true;
 }
 
@@ -342,8 +345,9 @@ static bool poll_wire(void)
         return false;
     }
     if ((used && elapsed(now, frame_start, FRAME_MS)) ||
-        (auth.state == BP_WAIT_CLIENT_PROOF && elapsed(now, last_auth, HANDSHAKE_MS)) ||
-        (auth.state == BP_AUTHENTICATED && elapsed(now, last_auth, SESSION_IDLE_MS)))
+        (auth.state == BP_WAIT_CLIENT_PROOF && elapsed(now, last_activity, HANDSHAKE_MS)) ||
+        (SESSION_IDLE_MS != 0u && auth.state == BP_AUTHENTICATED &&
+         elapsed(now, last_activity, SESSION_IDLE_MS)))
     {
         reject();
         return false;
@@ -445,6 +449,10 @@ static rt_tick_t flush_one_tx_frame(void)
         same_session = same_link && published && generation == owner;
         if (!same_session || result == RT_EOK)
             tx.in_flight = false;
+        /* Only a completed authenticated record on the still-live session
+         * counts, not queued output or independent @AIR telemetry. */
+        if (result == RT_EOK && same_session && !revoke_requested && tx_live_locked(owner))
+            last_activity = rt_tick_get();
         rt_hw_interrupt_enable(flags);
 
         if (same_link && result == -RT_EIO)

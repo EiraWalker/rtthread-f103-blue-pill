@@ -387,6 +387,59 @@ static void aggregate(uint32_t owner)
     EXPECT_RECORD(aggregate);
 }
 
+#ifndef EXPECTED_IDLE_MS
+#define EXPECTED_IDLE_MS 300000u
+#endif
+
+static void idle_tx(uint32_t owner)
+{
+    const rt_tick_t start = fixture_tick;
+
+    /* A foreground command can keep writing without any new inbound DATA. */
+    fixture_tick += EXPECTED_IDLE_MS - 10u;
+    bp_secure_write_shell(owner, "one\ntwo");
+    fixture_tick += AGGREGATION_TICKS;
+    CHECK(step() == 0);
+    EXPECT_RECORD(aggregate);
+    fixture_tick = start + EXPECTED_IDLE_MS;
+    step();
+    CHECK(bp_secure_generation() == owner && "completed TX must renew session inactivity");
+    fixture_tick += EXPECTED_IDLE_MS - 8u;
+    step();
+    CHECK(bp_secure_generation() == owner);
+    ++fixture_tick;
+    step();
+    CHECK(bp_secure_generation() == 0 && "silence after TX must still close the session");
+}
+
+static void idle_rx(uint32_t owner)
+{
+    fixture_tick += EXPECTED_IDLE_MS - 1u;
+    RECEIVE(c2s_command);
+    step();
+    CHECK(recorded == checked);
+    fixture_tick += EXPECTED_IDLE_MS - 1u;
+    step();
+    CHECK(bp_secure_generation() == owner && "valid RX must renew without any TX");
+    /* Enqueue only: the next pass is at the deadline, before any TX. */
+    bp_secure_write_shell(owner, "queued");
+    ++fixture_tick;
+    step();
+    CHECK(bp_secure_generation() == 0 && recorded == checked);
+}
+
+static void idle_disabled(uint32_t owner)
+{
+    fixture_tick += 300001u;
+    step();
+    CHECK(bp_secure_generation() == owner && "zero must disable only session inactivity");
+    receive(v_c2s_command, 1);
+    step();
+    fixture_tick += 2000u;
+    step();
+    CHECK(bp_secure_generation() == 0 && "frame-assembly deadline must still apply");
+}
+
 static void fill(uint32_t owner, size_t count)
 {
     char text[SHELL_FIFO_BYTES + 1];
@@ -780,7 +833,8 @@ int main(int argc, char **argv)
         {"rx-budget", rx_budget}, {"usb-queued", usb_queued},
         {"usb-before-start", usb_before_start}, {"data-write-unlocked", data_write_unlocked},
         {"close-full-queue", close_full_queue}, {"close-shared-budget", close_shared_budget},
-        {"close-drained", close_drained}, {"init-unwind", aggregate},
+        {"close-drained", close_drained}, {"idle-tx", idle_tx}, {"idle-rx", idle_rx},
+        {"idle-disabled", idle_disabled}, {"init-unwind", aggregate},
     };
     CHECK(argc == 2);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
@@ -789,7 +843,8 @@ int main(int argc, char **argv)
             continue;
         if (strcmp(argv[1], "init-unwind") == 0)
             probe_init_unwind();
-        if (cases[i].run == deadline_wrap || cases[i].run == flush_wait || cases[i].run == close_full_queue)
+        if (cases[i].run == deadline_wrap || cases[i].run == flush_wait ||
+            cases[i].run == close_full_queue || cases[i].run == idle_tx)
             fixture_tick = UINT32_MAX - 1;
         CHECK(secure_tx_init() == RT_EOK);
         probe_worker_wait();

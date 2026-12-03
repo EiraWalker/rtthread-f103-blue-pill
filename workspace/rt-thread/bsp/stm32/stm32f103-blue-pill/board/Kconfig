@@ -302,6 +302,16 @@ menu "Board extended module Drivers"
             Enable for wiring that reads low while connected and high while
             disconnected. The MCU uses a pull-up instead of a pull-down.
 
+    config BSP_DX32_SESSION_IDLE_MS
+        int "Authenticated BLE session inactivity timeout (ms)"
+        depends on BSP_USING_DX32_PM1AT
+        range 0 2147483647
+        default 300000
+        help
+            Close the authenticated Shell after this long without valid
+            Shell RX or a completed Shell TX. Zero disables this timeout;
+            handshake and frame deadlines still apply.
+
 endmenu
 
 
