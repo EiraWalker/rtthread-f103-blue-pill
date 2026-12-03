@@ -40,19 +40,19 @@ The first SCons command generates `rtconfig.h` from the checked-in BSP `.config`
 
 ### Optional DX32-PM1AT authenticated MSH build
 
-Use a separate checkout so this opt-in build does not replace the normal 64 KiB image. Set up the same dependencies and environment as above. In the BSP directory:
+Use a separate checkout so this opt-in build does not replace the normal 64 KiB image. The standard DX32 wiring uses active-high MCU PB4 with its internal pull-down: high means connected and low means disconnected. This recipe explicitly clears any active-low setting left by a previous build. Set up the same dependencies and environment as above. In the BSP directory:
 
 ```powershell
 $python = "$workspace\.venv\Scripts\python.exe"
-$cfg = Get-Content .config | Where-Object { $_ -notmatch '^(# )?CONFIG_BSP_USING_DX32_PM1AT(=| is not set)' }
-(@($cfg) + 'CONFIG_BSP_USING_DX32_PM1AT=y') | Set-Content -Encoding ascii .config
+$cfg = Get-Content .config | Where-Object { $_ -notmatch '^(# )?CONFIG_(BSP_USING_DX32_PM1AT|BSP_DX32_LINK_ACTIVE_LOW)(=| is not set$)' }
+(@($cfg) + 'CONFIG_BSP_USING_DX32_PM1AT=y' + '# CONFIG_BSP_DX32_LINK_ACTIVE_LOW is not set') | Set-Content -Encoding ascii .config
 & $python -m SCons --pyconfig-silent
 if ($LASTEXITCODE -ne 0) { throw 'BLE firmware configuration failed' }
 & $python -m SCons -j 8 bluepill_flash_kib=128
 if ($LASTEXITCODE -ne 0) { throw 'BLE firmware build failed' }
 ```
 
-For an electrically inverted connection signal (MCU PB4 reads low when connected), enable `BSP_DX32_LINK_ACTIVE_LOW` via `--menuconfig` or set `CONFIG_BSP_DX32_LINK_ACTIVE_LOW=y` in `.config` before regenerating `rtconfig.h`. Keep that option off for a direct connection to a DX32 status pin that reads high when connected.
+Use `BSP_DX32_LINK_ACTIVE_LOW` only for a different board with a physical inverter and verified low-connected/high-disconnected levels. For that custom build, enable the option after applying the recipe's configuration, regenerate `rtconfig.h`, then rebuild. A pin that stays at the same level across connect and disconnect is not evidence of inversion.
 
 The BLE image requires a board with independently verified writable 128 KiB Flash. The linker reserves the last 4 KiB for the credential journal. Do not use mass erase or restore an older journal. See [BLE-AUTH.md](BLE-AUTH.md) for provisioning, the wire contract, and the host and Renode test commands for this image.
 

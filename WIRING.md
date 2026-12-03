@@ -45,10 +45,10 @@ UART 是 **3.3 V TTL**（不是 5 V 逻辑或 RS-232），`9600 8N1`。首次主
 |---|---|---|
 | UART RX | PB10 / USART3_TX | MCU → 模块 |
 | UART TX | PB11 / USART3_RX | 模块 → MCU |
-| 第 4 脚 `PB4`，连接状态输出 | PB4，输入；按断开电平选择下拉或上拉 | 模块 → MCU |
+| 第 4 脚 `PB4`，连接状态输出 | PB4，内部下拉输入；高电平为已连接 | 模块 → MCU |
 | GND | GND | 共地 |
 
-两个 `PB4` 分属模块和 MCU。接状态线之前，先在未连接时走可信本地 UART 配置模块 `AT+LED=2` 并确认返回 `OK`。V1.1 手册第 10 页的直连极性是断开低、连接高，MCU 使用下拉；如果**实测 MCU PB4** 是断开高、连接低，则构建时启用 `BSP_DX32_LINK_ACTIVE_LOW`，MCU 改用上拉。两种配置都把 PB4 保留为状态输入：`pin read` 仍可用，通用 `pin mode` 和 `pin write` 不会改变它的模式或上/下拉。不要驱动或脉冲拉低模块脚。Blue Pill 不修改模块的持久 AT 配置；主动断开只通过 USART3。保持透明 UART，不让模块向数据通道插入文本状态通知。详见 [BLE MSH 配置与验收](BLE-AUTH.md)。
+两个 `PB4` 分属模块和 MCU。接状态线之前，先在未连接时走可信本地 UART 配置模块 `AT+LED=2` 并确认返回 `OK`。直连使用 **Active High（高有效）**：连接高、断开低，MCU PB4 启用内部下拉。`BSP_DX32_LINK_ACTIVE_LOW` 只用于另外加了反相电路、且实测为连接低和断开高的板子。PB4 保留为状态输入：`pin read` 仍可用，通用 `pin mode` 和 `pin write` 不会改变其模式或偏置。不要驱动或脉冲拉低模块脚。Blue Pill 不修改模块的持久 AT 配置；主动断开只通过 USART3。保持透明 UART，不让模块向数据通道插入文本状态通知。详见 [BLE MSH 配置与验收](BLE-AUTH.md)。
 
 ## MSH 控制台与验收
 
