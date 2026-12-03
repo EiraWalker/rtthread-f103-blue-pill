@@ -2,11 +2,11 @@
 
 **Start here:** [接线说明](WIRING.md) · [可复现构建 / 依赖](BUILD.md) · [`air` 命令验收](tests/renode-air/README.md) · [可选 BLE MSH 认证](BLE-AUTH.md).
 
-Build from the tracked [RT-Thread source](workspace/rt-thread-temp/). Older sections record previous board runs; local captures, caches, and deployment receipts are not dependencies and are not tracked.
+Build from the tracked [RT-Thread source](workspace/rt-thread/). Older sections record previous board runs; local captures, caches, and deployment receipts are not dependencies and are not tracked.
 
 ## License
 
-Unless otherwise noted, original code and documentation for this project are licensed under the [MIT License](LICENSE). Vendored third-party code, including [RT-Thread](workspace/rt-thread-temp/LICENSE), retains its own licenses and notices. Firmware images that include ST USB Device middleware remain subject to the applicable [ST SLA0044 terms](LICENSE-ST-SLA0044.txt).
+Unless otherwise noted, original code and documentation for this project are licensed under the [MIT License](LICENSE). Vendored third-party code, including [RT-Thread](workspace/rt-thread/LICENSE), retains its own licenses and notices. Firmware images that include ST USB Device middleware remain subject to the applicable [ST SLA0044 terms](LICENSE-ST-SLA0044.txt).
 
 ## Protocol terminology
 
@@ -16,9 +16,9 @@ See [BLE-AUTH.md](BLE-AUTH.md) for the protocol specification. [shell-client](sh
 
 ## Repository layout
 
-- [workspace/rt-thread-temp/](workspace/rt-thread-temp/): active RT-Thread BSP and firmware source. Local toolchains and dependencies live beside it under `workspace/`.
+- [workspace/rt-thread/](workspace/rt-thread/): active RT-Thread BSP and firmware source. Local toolchains and dependencies live beside it under `workspace/`.
 - [tests/](tests/): host and Renode checks.
-- [shell-client/](shell-client/): general-purpose BPM Shell client (Web and Android; currently a development scaffold).
+- [shell-client/](shell-client/): general-purpose BPM Shell client (Web and Android).
 - [tools/](tools/): BLE shell and host utilities; see [BLE-AUTH.md](BLE-AUTH.md) and [BLE-INTEROP.md](BLE-INTEROP.md).
 - [editor/](editor/README.md): clangd setup and database helper.
 - [archive/](archive/README.md): frozen firmware, regression fixtures, and historical experiments.

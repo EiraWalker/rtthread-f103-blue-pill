@@ -12,13 +12,14 @@ import tempfile
 from protocol_vectors import exchange, frame, handshake_packet
 
 HERE = Path(__file__).resolve().parent
-BOARD = HERE.parents[1] / 'workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill'
+BOARD = HERE.parents[1] / 'workspace/rt-thread/bsp/stm32/stm32f103-blue-pill'
 AUTH = BOARD / 'applications/ble_auth'
 BOOT = 0x3031323334353637
 CASES = ('aggregate', 'deadline-wrap', 'full-queue', 'fifo-backpressure', 'rx-priority',
          'flush-wait', 'revoke-before-start', 'revoke-during-flush', 'revoke-during-backpressure',
          'short-uart', 'rx-budget', 'usb-queued', 'usb-before-start', 'data-write-unlocked',
-         'close-full-queue', 'close-shared-budget', 'close-drained', 'init-unwind')
+         'close-full-queue', 'close-shared-budget', 'close-drained', 'idle-tx', 'idle-rx', 'init-unwind')
+DISABLED_CASE = 'idle-disabled'
 
 
 def peer():
@@ -62,7 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', default=os.environ.get('CC', 'gcc'))
     parser.add_argument('--cflag', action='append', default=[])
-    parser.add_argument('--case', choices=CASES, action='append', default=[],
+    parser.add_argument('--case', choices=(*CASES, DISABLED_CASE), action='append', default=[],
                         help='run only this case (repeatable)')
     parser.add_argument('--transport-source', type=Path, default=AUTH / 'secure_transport.c',
                         help='compile a frozen or deliberately mutated copy instead')
@@ -92,14 +93,20 @@ def main():
             f'static const uint8_t v_{name}[] = {{' + ', '.join(f'0x{byte:02x}' for byte in data) + '};'
             for name, data in peer().items()
         ) + '\n', encoding='ascii')
-        exe = build / ('secure_tx_test.exe' if os.name == 'nt' else 'secure_tx_test')
-        subprocess.run([
-            cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Wshadow', '-Werror', '-pedantic',
-            *[f'-I{path}' for path in [build, *includes]], *args.cflag,
-            *map(str, sources), '-o', str(exe),
-        ], check=True, env=env, timeout=30)
-        for case in args.case or CASES:
-            subprocess.run([str(exe), case], check=True, timeout=5)
+        selected = args.case or (*CASES, DISABLED_CASE)
+        for group, flags in [(CASES, []), ((DISABLED_CASE,), ['-DBSP_DX32_SESSION_IDLE_MS=0'])]:
+            cases = [case for case in selected if case in group]
+            if not cases:
+                continue
+            executable = 'secure_tx_idle_disabled' if flags else 'secure_tx_test'
+            exe = build / (executable + ('.exe' if os.name == 'nt' else ''))
+            subprocess.run([
+                cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Wshadow', '-Werror', '-pedantic',
+                *[f'-I{path}' for path in [build, *includes]], *args.cflag, *flags,
+                *map(str, sources), '-o', str(exe),
+            ], check=True, env=env, timeout=30)
+            for case in cases:
+                subprocess.run([str(exe), case], check=True, timeout=5)
 
 
 if __name__ == '__main__':

@@ -11,7 +11,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent
 snapshot = root / 'rt-thread'
-workspace = root.parent / 'workspace/rt-thread-temp'
+workspace = root.parent / 'workspace/rt-thread'
 bsp_path = Path('bsp/stm32/stm32f103-blue-pill')
 bsp = snapshot / bsp_path
 workspace_bsp = workspace / bsp_path

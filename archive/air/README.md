@@ -18,7 +18,7 @@ The sensors are read-only RT-Thread devices named `aht20` and `sc8`, not MSH com
 
 ## Source and release
 
-In `workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/applications/`, `drivers/` owns sensor protocols, `environment/` owns acquisition orchestration and the rating tables, and `commands/env_cmd.c` owns MSH argument handling and presentation. `air classify` displays the same threshold table consumed by the classifier. AHT20 classifications use the displayed hundredths, not floating-point calculations.
+In `workspace/rt-thread/bsp/stm32/stm32f103-blue-pill/applications/`, `drivers/` owns sensor protocols, `environment/` owns acquisition orchestration and the rating tables, and `commands/env_cmd.c` owns MSH argument handling and presentation. `air classify` displays the same threshold table consumed by the classifier. AHT20 classifications use the displayed hundredths, not floating-point calculations.
 
 `image-verification.json` records the exact ELF/BIN checksums and selected source hashes. `driver-baseline/` preserves the previous command sources; historical test builders that expect the old command exports are not validators for `air`.
 

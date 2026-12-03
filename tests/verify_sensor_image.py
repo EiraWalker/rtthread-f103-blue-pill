@@ -11,7 +11,7 @@ import tempfile
 
 OPS = Path(__file__).absolute().parents[1]
 WORK = OPS / 'workspace'
-BSP = WORK / 'rt-thread-temp/bsp/stm32/stm32f103-blue-pill'
+BSP = WORK / 'rt-thread/bsp/stm32/stm32f103-blue-pill'
 TOOLS = WORK / 'toolchain/bin'
 ARCHIVE = OPS / 'archive'
 FROZEN = ARCHIVE / 'sc8-aht20'

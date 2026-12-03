@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT / 'workspace'
-BSP = WORKSPACE / 'rt-thread-temp/bsp/stm32/stm32f103-blue-pill'
+BSP = WORKSPACE / 'rt-thread/bsp/stm32/stm32f103-blue-pill'
 TOOLS = WORKSPACE / 'toolchain/bin'
 BASE = ROOT / 'archive/flashinfo-128k/rtthread-nano-msh-stm32f103c8-st-cdc-flashinfo-128k.elf'
 ARCHIVE = ROOT / 'archive'

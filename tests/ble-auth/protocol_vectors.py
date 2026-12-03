@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-AUTH = (ROOT / "workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill"
+AUTH = (ROOT / "workspace/rt-thread/bsp/stm32/stm32f103-blue-pill"
         / "applications/ble_auth")
 HERE = Path(__file__).resolve().parent
 

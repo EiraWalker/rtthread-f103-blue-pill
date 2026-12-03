@@ -7,7 +7,7 @@ import subprocess
 TOP = Path(__file__).resolve().parent
 CUBE_REF = '42472d601caa457b02d849c7de5f9792629ee324'  # STM32CubeF1 v1.8.6
 LIB = 'Middlewares/ST/STM32_USB_Device_Library/'
-DEST = TOP / 'workspace/rt-thread-temp/bsp/stm32/stm32f103-blue-pill/packages/stm32cube_legacy_usb'
+DEST = TOP / 'workspace/rt-thread/bsp/stm32/stm32f103-blue-pill/packages/stm32cube_legacy_usb'
 SOURCES = {
     'Class/CDC/Inc/usbd_cdc.h': 'fd6aa54104746bb525dcbd2ff6883bbbdf8bbe5312dccfb01cb53be720c61b87',
     'Class/CDC/Src/usbd_cdc.c': 'a62db8e4092ae29de005da5aa6ac84f2db8eff715b8f6bbe782baa7c929c5551',

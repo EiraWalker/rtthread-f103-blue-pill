@@ -13,7 +13,7 @@ def main():
     parser.add_argument('--active-low', action='store_true')
     args = parser.parse_args()
     tests = Path(__file__).resolve().parent
-    board = (tests.parents[1] / 'workspace/rt-thread-temp/bsp/stm32/'
+    board = (tests.parents[1] / 'workspace/rt-thread/bsp/stm32/'
              'stm32f103-blue-pill/board')
     with tempfile.TemporaryDirectory(dir=tests, prefix='.transport-') as tmp:
         shim = Path(tmp)
