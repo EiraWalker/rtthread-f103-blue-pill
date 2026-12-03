@@ -1,0 +1,31 @@
+{
+  "name": "humidifier-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Web/Android BLE client for the DX32 humidifier controller: MSH terminal and @AIR telemetry",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "cap:sync": "npm run build && cap sync android",
+    "cap:open": "cap open android",
+    "cap:run": "npm run build && cap run android"
+  },
+  "dependencies": {
+    "@capacitor-community/bluetooth-le": "8.3.0",
+    "@capacitor/android": "8.6.3",
+    "@capacitor/core": "8.6.3",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.3",
+    "@types/web-bluetooth": "0.0.22",
+    "typescript": "5.9.3",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  }
+}

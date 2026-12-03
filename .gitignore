@@ -20,6 +20,14 @@
 !/packages.SConscript
 !/tests/
 !/tools/
+!/humidifier-web/
+/humidifier-web/node_modules/
+/humidifier-web/dist/
+/humidifier-web/android/.gradle/
+/humidifier-web/android/local.properties
+/humidifier-web/android/app/build/
+/humidifier-web/android/build/
+/humidifier-web/android/capacitor-cordova-android-plugins/build/
 /tools/*
 !/tools/bluepill_ble_shell.py
 !/tools/test_bluepill_ble_shell_scan.py
@@ -110,3 +118,8 @@
 *.ewd
 *.uvopt
 *.uvoptx
+
+# humidifier-web keeps its manifests, lockfile and generated Android metadata
+# despite the global *.json / *.lock rules above.
+!/humidifier-web/**/*.json
+!/humidifier-web/package-lock.json
