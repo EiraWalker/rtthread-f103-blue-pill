@@ -16,6 +16,8 @@ Install Bleak with `python -m pip install bleak`, then run `python tools/bluepil
 
 The client matches the exact address, not the device name or the shared FFE0 UUID. It listens continuously for up to 60 seconds by default and connects as soon as it sees the target. Use `--scan-timeout 90` if the module takes longer to become visible after a disconnect. If another client is still connected, disconnect it first. This setting only affects discovery, not GATT connection or authentication timeouts.
 
+The interactive client has no local session inactivity timer. The firmware controls session expiry, which need not disconnect BLE. If the Shell stops responding after genuine inactivity, exit with Ctrl+] and reconnect to authenticate again.
+
 ## Wire format
 
 All lengths and integer fields are **big-endian**, except the UID representation described below. All sizes are bytes. The common header is `B7 | 01 | TYPE:u8 | BODY_LEN:u16`, where `BODY_LEN` includes the tag if present. Accepted packet size is at most **93 bytes**. GATT/serial reads and notifications can split packets at any offset; buffer exact lengths. There are no text separators inside binary MSH packets.

@@ -90,6 +90,26 @@ class UARTTests(unittest.TestCase):
 class BLETests(unittest.IsolatedAsyncioTestCase):
     address = '02:00:00:00:00:10'
 
+    async def test_terminal_stays_open_without_keyboard_input_past_five_minutes(self):
+        clock = SimpleNamespace(now=0.0)
+        keys, writes = [], []
+
+        async def sleep(_seconds):
+            self.assertFalse(keys)
+            clock.now = 301.0
+            keys.append('\x03')  # Ctrl+C stops a remote foreground command.
+
+        async def write(data):
+            writes.append(bytes(data))
+            keys.append('\x1d')  # Ctrl+] is still the local exit.
+
+        keyboard = SimpleNamespace(kbhit=lambda: bool(keys), getwch=lambda: keys.pop(0))
+        event_loop = SimpleNamespace(time=lambda: clock.now)
+        client_asyncio = SimpleNamespace(get_running_loop=lambda: event_loop, sleep=sleep)
+        with patch.object(shell, 'asyncio', client_asyncio), patch.dict(sys.modules, msvcrt=keyboard):
+            self.assertEqual(await shell.keyboard(SimpleNamespace(last_tx=0.0, write=write)), 'local exit')
+        self.assertEqual(writes, [b'\x03'])
+
     def test_smoke_help_and_missing_address_need_no_transport_or_key(self):
         result = cli(SMOKE, '--help')
         self.assertEqual(result.returncode, 0, result.stderr)
