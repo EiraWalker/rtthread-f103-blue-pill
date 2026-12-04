@@ -1,0 +1,43 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+    
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.13.0'
+        classpath 'com.google.gms:google-services:4.4.4'
+
+        // NOTE: Do not place your application dependencies here; they belong
+        // in the individual module build.gradle files
+    }
+}
+
+apply from: "variables.gradle"
+
+subprojects { module ->
+    // Keep SDK selection consistent for the app and Capacitor's native plugins.
+    ['com.android.application', 'com.android.library'].each { pluginId ->
+        module.pluginManager.withPlugin(pluginId) {
+            module.extensions.getByName('android').buildToolsVersion = '36.0.0'
+        }
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+        // The app also resolves the USB plugin's transitive native AAR at runtime.
+        maven {
+            url 'https://jitpack.io'
+            content { includeModule('com.github.mik3y', 'usb-serial-for-android') }
+        }
+    }
+}
+
+task clean(type: Delete) {
+    delete rootProject.buildDir
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Match the Campbell background used by the shared WebView UI. -->
+    <color name="terminal_background">#0C0C0C</color>
+    <color name="terminal_chrome">#202020</color>
+    <color name="terminal_accent">#61D6D6</color>
+</resources>

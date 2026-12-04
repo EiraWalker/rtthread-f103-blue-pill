@@ -20,6 +20,14 @@
 !/packages.SConscript
 !/tests/
 !/tools/
+!/shell-client/
+/shell-client/node_modules/
+/shell-client/dist/
+/shell-client/android/.gradle/
+/shell-client/android/local.properties
+/shell-client/android/app/build/
+/shell-client/android/build/
+/shell-client/android/capacitor-cordova-android-plugins/build/
 /tools/*
 !/tools/bluepill_ble_shell.py
 !/tools/test_bluepill_ble_shell_scan.py
@@ -110,3 +118,8 @@
 *.ewd
 *.uvopt
 *.uvoptx
+
+# shell-client keeps its manifests, lockfile and generated Android metadata
+# despite the global *.json / *.lock rules above.
+!/shell-client/**/*.json
+!/shell-client/package-lock.json

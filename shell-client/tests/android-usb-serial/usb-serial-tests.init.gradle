@@ -1,0 +1,10 @@
+// Run from android/ with: gradlew -I ../tests/android-usb-serial/usb-serial-tests.init.gradle :leeskies-capacitor-usb-serial:testDebugUnitTest
+// The package already declares JUnit and Mockito for its local test target.
+gradle.beforeProject { project ->
+    if (project.path == ':leeskies-capacitor-usb-serial') {
+        project.pluginManager.withPlugin('com.android.library') {
+            project.extensions.getByName('android').sourceSets.test.java.srcDir(
+                project.rootProject.file('../tests/android-usb-serial'))
+        }
+    }
+}

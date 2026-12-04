@@ -1,4 +1,6 @@
-# Blue Pill BLE MSH: PSK protocol v1
+# BPM1 — Blue Pill Messaging Protocol, version 1
+
+**BPM** stands for **Blue Pill Messaging Protocol**. **BPM1** denotes version 1 of BPM, the authenticated messaging protocol currently carried over the DX32 BLE/UART byte stream. The protocol name is independent of any particular application (including humidifier control); BPM1 authenticates traffic but does not encrypt it.
 
 This is for the independently verified 128 KiB Blue Pill build. It replaces the 60-second arm/claim route; neither `ble msh on` nor Ctrl+] opens the shell. The retained Console Router selects only USB CDC, UART1, or the authenticated queue. An old raw-shell client must not be used with this firmware.
 

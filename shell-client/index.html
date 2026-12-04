@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#0c0c0c" />
+    <link rel="icon" href="data:," />
+    <title>Blue Pill Shell</title>
+  </head>
+  <body>
+    <header class="toolbar">
+      <strong>Blue Pill Shell</strong>
+      <output id="status" aria-live="polite">Local</output>
+      <button id="key" type="button">Keys</button>
+      <button id="ble" type="button">Connect BLE</button>
+      <button id="serial" type="button">Connect Serial</button>
+      <button id="disconnect" type="button" disabled>Return to local</button>
+    </header>
+    <main id="terminal" aria-label="Shell terminal"></main>
+    <nav class="toolbar keypad" aria-label="Terminal control keys">
+      <button type="button" data-key="ctrl-c">Ctrl+C</button>
+      <button type="button" data-key="tab">Tab</button>
+      <button type="button" data-key="escape">Esc</button>
+      <button type="button" data-key="up" aria-label="Up">↑</button>
+      <button type="button" data-key="down" aria-label="Down">↓</button>
+      <button type="button" data-key="left" aria-label="Left">←</button>
+      <button type="button" data-key="right" aria-label="Right">→</button>
+    </nav>
+    <dialog id="modal" aria-labelledby="modal-title">
+      <form id="modal-form" autocomplete="off">
+        <h1 id="modal-title"></h1>
+        <div id="modal-body"></div>
+        <div class="modal-actions">
+          <button id="modal-cancel" type="button">Cancel</button>
+          <button id="modal-submit" type="submit">Confirm</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
