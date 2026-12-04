@@ -7,6 +7,7 @@ const config: CapacitorConfig = {
   android: {
     allowMixedContent: false,
     backgroundColor: '#0c0c0c',
+    loggingBehavior: 'none', // Bridge call arguments can include USB serial key bytes.
   },
   plugins: {
     SystemBars: { style: 'DARK' },

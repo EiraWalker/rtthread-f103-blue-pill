@@ -4,6 +4,7 @@ import { listAndroidSerial, openAndroidSerial } from './serial-android';
 import type { SerialSettings } from './serial-settings';
 import { hasWebSerial, listWebSerial, openWebSerial } from './serial-web';
 import type { Transport } from './transport';
+import type { ManufacturerData } from './manufacturer-data';
 
 export { defaultSerialSettings } from './serial-settings';
 export type { SerialSettings } from './serial-settings';
@@ -28,12 +29,12 @@ export function serialPortChoices() {
   if (Capacitor.getPlatform() === 'android') return listAndroidSerial();
 }
 
-export async function openBle(): Promise<Transport> {
+export async function openBle(manufacturerData?: ManufacturerData): Promise<Transport> {
   if (!capabilities().ble) throw new Error('Bluetooth LE is unavailable on this platform');
-  return Capacitor.getPlatform() === 'android' ? openAndroidBle() : openWebBle();
+  return Capacitor.getPlatform() === 'android' ? openAndroidBle(manufacturerData) : openWebBle(manufacturerData);
 }
 
-export async function openSerial(options: SerialSettings): Promise<Transport> {
+export async function openSerial(options: SerialSettings, signal?: AbortSignal): Promise<Transport> {
   if (!capabilities().serial) throw new Error('Serial is unavailable on this platform');
-  return Capacitor.getPlatform() === 'android' ? openAndroidSerial(options) : openWebSerial(options);
+  return Capacitor.getPlatform() === 'android' ? openAndroidSerial(options, undefined, signal) : openWebSerial(options, signal);
 }

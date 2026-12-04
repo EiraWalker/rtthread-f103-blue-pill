@@ -26,7 +26,9 @@ function encode(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export async function openAndroidSerial(settings: SerialSettings, usb: UsbSerialPlugin = UsbSerial): Promise<Transport> {
+export async function openAndroidSerial(settings: SerialSettings, usb: UsbSerialPlugin = UsbSerial,
+                                        signal?: AbortSignal): Promise<Transport> {
+  signal?.throwIfAborted();
   settings = { ...settings };
   validateSerialSettings(settings);
   const { deviceId, baudRate, dataBits, stopBits, parity, flowControl, dtr, rts } = settings;
@@ -35,6 +37,7 @@ export async function openAndroidSerial(settings: SerialSettings, usb: UsbSerial
   let selected: SerialDeviceInfo;
   try {
     const { devices } = await deadline(usb.listDevices(), 8_000, 'List Android USB devices');
+    signal?.throwIfAborted();
     const found = devices.find((candidate) => candidate.deviceId === deviceId);
     if (!found) throw new Error(`Android USB serial device ${deviceId} is not connected`);
     if (found.portCount !== 1 || !drivers.has(found.driverType)) {
@@ -54,6 +57,7 @@ export async function openAndroidSerial(settings: SerialSettings, usb: UsbSerial
     const result = await usb.write({ ...port, data: encode(bytes), timeout: NATIVE_WRITE_TIMEOUT_MS });
     if (result.bytesWritten !== bytes.length) throw new Error('Android USB Serial reported a partial write');
   }, async () => {
+    signal?.removeEventListener('abort', onAbort);
     await setup.catch(() => {});
     const removal = Promise.allSettled(listeners.map((handle) => handle.remove()));
     try {
@@ -67,6 +71,8 @@ export async function openAndroidSerial(settings: SerialSettings, usb: UsbSerial
     } finally { await removal; }
     release();
   });
+  const onAbort = () => link.fail(new Error('Android USB Serial open canceled'));
+  signal?.addEventListener('abort', onAbort, { once: true });
 
   setup = (async () => {
     listeners.push(await usb.addListener('detached', (evt) => {
@@ -128,6 +134,7 @@ export async function openAndroidSerial(settings: SerialSettings, usb: UsbSerial
     // Includes the Android consent dialog; 'timeout' never turns into a late open.
     await deadline(setup, 60_000, 'Open Android USB serial port');
     link.ensureOpen();
+    signal?.removeEventListener('abort', onAbort);
     return link;
   } catch (cause) {
     link.fail(cause);

@@ -42,6 +42,21 @@ beforeEach(async () => {
 });
 
 describe('Android BLE', () => {
+  it('uses the native chooser manufacturer filter, including a zero-byte prefix for company-only matching', async () => {
+    for (const [data, filter] of [
+      [{ companyIdentifier: 65535 }, { companyIdentifier: 65535, dataPrefix: new Uint8Array(0) }],
+      [{ companyIdentifier: 0, dataPrefix: '10ff', mask: 'f0ff' },
+        { companyIdentifier: 0, dataPrefix: Uint8Array.of(16, 255), mask: Uint8Array.of(240, 255) }],
+    ] as const) {
+      const link = await openAndroidBle(data);
+      try { expect(fixture.requestDevice).toHaveBeenLastCalledWith({ manufacturerData: [filter] }); }
+      finally { await link.close(); }
+    }
+    const unfiltered = await openAndroidBle();
+    try { expect(fixture.requestDevice).toHaveBeenLastCalledWith(); }
+    finally { await unfiltered.close(); }
+  });
+
   it('receives early data, writes with response when required, and scopes callbacks to one lifetime', async () => {
     const first = await openAndroidBle();
     const oldNotification = fixture.listeners.get(fixture.notification);

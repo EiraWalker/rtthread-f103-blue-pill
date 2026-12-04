@@ -34,6 +34,32 @@ function fixture(withoutResponse = true) {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('Web BLE', () => {
+  it('passes the manufacturer selector to the browser without matching service advertisements', async () => {
+    const target = fixture();
+    const link = await openWebBle({ companyIdentifier: 0, dataPrefix: 'a001', mask: 'f00f' });
+    try {
+      expect(target.requestDevice).toHaveBeenCalledExactlyOnceWith({
+        filters: [{ manufacturerData: [{ companyIdentifier: 0, dataPrefix: Uint8Array.of(160, 1), mask: Uint8Array.of(240, 15) }] }],
+        optionalServices: [service],
+      });
+    } finally { await link.close(); }
+  });
+
+  it('does not reopen an unfiltered chooser when the browser rejects the filter request', async () => {
+    const target = fixture();
+    const cancelled = new DOMException('No device selected.', 'NotFoundError');
+    target.requestDevice.mockRejectedValueOnce(cancelled);
+    await expect(openWebBle({ companyIdentifier: 65535 })).rejects.toBe(cancelled);
+    expect(target.requestDevice).toHaveBeenCalledExactlyOnceWith({
+      filters: [{ manufacturerData: [{ companyIdentifier: 65535 }] }], optionalServices: [service],
+    });
+    expect(target.gatt.connect).not.toHaveBeenCalled();
+    const next = await openWebBle();
+    try {
+      expect(target.requestDevice).toHaveBeenNthCalledWith(2, { acceptAllDevices: true, optionalServices: [service] });
+    } finally { await next.close(); }
+  });
+
   it('retries a transient GATT setup failure on the same selected device without reopening the picker', async () => {
     vi.useFakeTimers();
     const target = fixture();

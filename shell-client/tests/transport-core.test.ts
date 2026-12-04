@@ -64,6 +64,21 @@ describe('byte transport lifetime', () => {
     await link.close();
   });
 
+  it('wipes a sensitive write copy only when the backend stops using it', async () => {
+    const gate = deferred();
+    let received: Uint8Array | undefined;
+    const link = new ByteTransport('serial', 'Port', 'test', (data) => { received = data; return gate.promise; }, async () => {});
+    const key = bytes(32, 64);
+    const write = link.write(key, true);
+    const rejected = expect(write).rejects.toThrow('Transport closed');
+    await link.close();
+    await rejected;
+    expect(received).toEqual(bytes(32, 64));
+    gate.resolve();
+    await vi.waitFor(() => expect(received).toEqual(bytes(0, 0)));
+    expect(key).toEqual(bytes(32, 64));
+  });
+
   it('times out a hung write and rejects queued work without starting it', async () => {
     vi.useFakeTimers();
     try {

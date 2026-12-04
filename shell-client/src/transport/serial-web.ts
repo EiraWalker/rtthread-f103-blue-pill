@@ -48,7 +48,8 @@ export async function listWebSerial(): Promise<string[]> {
   return serial ? (await deadline(serial.getPorts(), 8_000, 'List Web Serial ports')).map((port) => `${id(port)}: ${label(port)}`) : [];
 }
 
-export async function openWebSerial(settings: SerialSettings): Promise<Transport> {
+export async function openWebSerial(settings: SerialSettings, signal?: AbortSignal): Promise<Transport> {
+  signal?.throwIfAborted();
   settings = { ...settings };
   validateSerialSettings(settings);
   if (settings.flowControl === 'software') throw new Error('Web Serial does not support software flow control');
@@ -66,6 +67,8 @@ export async function openWebSerial(settings: SerialSettings): Promise<Transport
       if (!selected) throw new Error(`Web Serial port ${settings.deviceId} is not connected or not authorized`);
       port = selected;
     }
+    // Selection can complete after navigation. Never open a port for a canceled session.
+    signal?.throwIfAborted();
   } catch (cause) { release(); throw cause; }
 
   let opened = false;
@@ -82,6 +85,7 @@ export async function openWebSerial(settings: SerialSettings): Promise<Transport
     if (!writer) throw new Error('Web Serial output stream unavailable');
     await writer.write(bytes);
   }, async () => {
+    signal?.removeEventListener('abort', onAbort);
     serial.removeEventListener('disconnect', onDisconnect);
     port.removeEventListener('disconnect', onDisconnect);
     await setup.catch(() => {});
@@ -92,9 +96,11 @@ export async function openWebSerial(settings: SerialSettings): Promise<Transport
     if (opened) await port.close();
     release();
   });
+  const onAbort = () => link.fail(new Error('Web Serial open canceled'));
 
   serial.addEventListener('disconnect', onDisconnect);
   port.addEventListener('disconnect', onDisconnect);
+  signal?.addEventListener('abort', onAbort, { once: true });
   const { baudRate, dataBits, stopBits, parity, flowControl, dtr, rts } = settings;
   setup = (async () => {
     await port.open({ baudRate, dataBits, stopBits, parity, flowControl });
@@ -118,6 +124,7 @@ export async function openWebSerial(settings: SerialSettings): Promise<Transport
   try {
     await deadline(setup, 10_000, 'Open Web Serial port');
     link.ensureOpen();
+    signal?.removeEventListener('abort', onAbort);
     return link;
   } catch (cause) {
     link.fail(cause);

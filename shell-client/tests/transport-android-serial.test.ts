@@ -65,6 +65,22 @@ describe('Android USB Serial', () => {
     expect(plugin.open).not.toHaveBeenCalled();
   });
 
+  it('does not open when permission arrives after pairing was canceled', async () => {
+    const { plugin, target, events } = fixture();
+    const controller = new AbortController();
+    let grant!: (value: { granted: boolean }) => void;
+    plugin.requestPermission.mockImplementation(() => new Promise((resolve) => { grant = resolve; }));
+    const opening = openAndroidSerial(selected, target, controller.signal);
+    const rejected = expect(opening).rejects.toThrow(/open canceled/i);
+    await vi.waitFor(() => expect(plugin.requestPermission).toHaveBeenCalledTimes(1));
+    controller.abort();
+    grant({ granted: true });
+    await rejected;
+    await vi.waitFor(() => expect(events.size).toBe(0));
+    expect(plugin.hasPermission).not.toHaveBeenCalled();
+    expect(plugin.open).not.toHaveBeenCalled();
+  });
+
   it('rejects unsupported adapter settings and closes the partially configured port', async () => {
     const { plugin, target } = fixture();
     await expect(openAndroidSerial({ ...selected, flowControl: 'software' }, target)).rejects.toThrow(/flow control/i);

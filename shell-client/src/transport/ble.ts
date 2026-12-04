@@ -2,6 +2,7 @@ import { BleClient, BluetoothLe, hexStringToDataView } from '@capacitor-communit
 import type { PluginListenerHandle } from '@capacitor/core';
 import { ByteTransport, deadline, exclusiveBackend } from './transport';
 import type { Transport } from './transport';
+import { manufacturerScanFilter, type ManufacturerData } from './manufacturer-data';
 
 const SERVICE = '0000ffe0-0000-1000-8000-00805f9b34fb';
 const WRITE = '0000ffe1-0000-1000-8000-00805f9b34fb';
@@ -47,7 +48,7 @@ async function writeChunks(link: ByteTransport, bytes: Uint8Array, send: (part: 
   }
 }
 
-export async function openWebBle(): Promise<Transport> {
+export async function openWebBle(manufacturerData?: ManufacturerData): Promise<Transport> {
   const bluetooth = webBluetooth();
   if (!bluetooth) throw new Error('Web Bluetooth requires a supported browser and a secure context');
   const release = acquire();
@@ -56,7 +57,9 @@ export async function openWebBle(): Promise<Transport> {
     // The pinned Capacitor Web bridge lazy-loads its implementation. A cold
     // dynamic import can drain transient activation, so invoke the browser
     // chooser here instead. FFE0 need not appear in the advertising payload.
-    device = await bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE] });
+    device = await bluetooth.requestDevice(manufacturerData === undefined
+      ? { acceptAllDevices: true, optionalServices: [SERVICE] }
+      : { filters: [{ manufacturerData: [manufacturerScanFilter(manufacturerData)] }], optionalServices: [SERVICE] });
   } catch (cause) { release(); throw cause; }
   const gatt = device.gatt;
   if (!gatt) { release(); throw new Error('Selected Bluetooth device has no GATT server'); }
@@ -132,14 +135,19 @@ export async function openWebBle(): Promise<Transport> {
   }
 }
 
-export async function openAndroidBle(): Promise<Transport> {
+export async function openAndroidBle(manufacturerData?: ManufacturerData): Promise<Transport> {
+  const filter = manufacturerData === undefined ? undefined : manufacturerScanFilter(manufacturerData);
   const release = await acquireAndroidBle();
   let device: Awaited<ReturnType<typeof BleClient.requestDevice>>;
   let pending: Promise<unknown> = Promise.resolve();
   try {
     await deadline(pending = BleClient.initialize(), 60_000, 'Initialize Android Bluetooth LE');
     // Use the native chooser, not paired-device enumeration or an automatic open.
-    device = await deadline(pending = BleClient.requestDevice(), 75_000, 'Choose Android Bluetooth LE device');
+    // The Android plugin requires a prefix; a zero-byte prefix matches company ID alone.
+    const chooser = filter === undefined ? BleClient.requestDevice() : BleClient.requestDevice({
+      manufacturerData: [{ ...filter, dataPrefix: filter.dataPrefix ?? new Uint8Array(0) }],
+    });
+    device = await deadline(pending = chooser, 75_000, 'Choose Android Bluetooth LE device');
   } catch (cause) {
     // A timed-out native prompt still owns the backend until it settles. Its
     // eventual result is discarded and must not open a link.

@@ -29,6 +29,19 @@ class MemoryStore implements CredentialStore {
   }
 }
 
+function stubWebLocks() {
+  const held = new Set<string>();
+  vi.stubGlobal('navigator', { locks: {
+    async request<T>(name: string, options: LockOptions, callback: LockGrantedCallback<T>) {
+      expect(options).toMatchObject({ mode: 'exclusive', ifAvailable: true });
+      if (held.has(name)) return callback(null);
+      held.add(name);
+      try { return await callback({ name, mode: 'exclusive' }); }
+      finally { held.delete(name); }
+    },
+  } });
+}
+
 const PSK = '2b'.repeat(32);
 const UID = '00112233445566778899aabb';
 
@@ -48,11 +61,145 @@ function expectFixturePsk(psk: Uint8Array) {
 }
 
 describe('named credentials', () => {
+  it('requires Web Locks for automatic provisioning but not ordinary credential mutations', async () => {
+    vi.stubGlobal('navigator', {});
+    try {
+      const { credentials } = await importFixture();
+      const provision = vi.fn(async () => {});
+      await expect(credentials.withProvisioningLock('desk', provision)).rejects.toThrow('requires Web Locks');
+      expect(provision).not.toHaveBeenCalled();
+      await credentials.replace('desk', PSK);
+      await credentials.delete('desk');
+      expect(await credentials.list()).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refuses to delete or replace a newly stored Profile until its provisioning settles', async () => {
+    stubWebLocks();
+    try {
+      const store = new MemoryStore();
+      const first = new Credentials(store);
+      const second = new Credentials(store);
+      await second.import('other', PSK);
+      await expect(first.withProvisioningLock('desk', async () => {
+        const generated = await first.generateForProvisioning('desk', UID);
+        try {
+          const competingProvision = vi.fn(async () => {});
+          await expect(second.withProvisioningLock('desk', competingProvision)).rejects.toThrow('Profile is busy');
+          expect(competingProvision).not.toHaveBeenCalled();
+          await expect(second.replace('desk', PSK)).rejects.toThrow('Profile is busy');
+          await expect(second.delete('desk')).rejects.toThrow('Profile is busy');
+          await expect(second.setManufacturerData('desk', { companyIdentifier: 0 })).rejects.toThrow('Profile is busy');
+          await second.delete('other');
+          const { psk } = await second.load('desk');
+          try { expect(psk.every((byte, i) => byte === generated[i])).toBe(true); }
+          finally { psk.fill(0); }
+          return 'paired';
+        } finally {
+          generated.fill(0);
+        }
+      })).resolves.toBe('paired');
+      await second.replace('desk', PSK);
+      expectFixturePsk((await second.load('desk')).psk);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('releases the Profile lock after a failed provisioning action without deleting the credential', async () => {
+    stubWebLocks();
+    try {
+      const store = new MemoryStore();
+      const first = new Credentials(store);
+      const second = new Credentials(store);
+      const failure = new Error('Provisioning failed.');
+      await expect(first.withProvisioningLock('desk', async () => {
+        (await first.generateForProvisioning('desk', UID)).fill(0);
+        throw failure;
+      })).rejects.toBe(failure);
+      expect(await second.list()).toEqual([{ name: 'desk', uid: UID }]);
+      await second.delete('desk');
+      expect(await second.list()).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('round-trips a portable Profile with the PSK, UID and canonical manufacturer data', async () => {
+    const store = new MemoryStore();
+    await new Credentials(store).import('desk', PSK, UID, { companyIdentifier: 0, dataPrefix: 'AB03', mask: 'F00F' });
+    const reopened = new Credentials(store);
+    const manufacturerData = { companyIdentifier: 0, dataPrefix: 'ab03', mask: 'f00f' };
+    expect(await reopened.list()).toEqual([{ name: 'desk', uid: UID, manufacturerData }]);
+    const exported = await reopened.exportProfile('desk');
+    expect(JSON.parse(exported)).toEqual({ version: 1, name: 'desk', psk: PSK, uid: UID, manufacturerData });
+    const other = new Credentials(new MemoryStore());
+    await other.importProfile(exported);
+    const loaded = await other.load('desk');
+    expectFixturePsk(loaded.psk);
+    expect(loaded).toMatchObject({ uid: UID, manufacturerData });
+    await expect(other.importProfile(exported)).rejects.toThrow('already exists');
+  });
+
+  it('does not expose the edited filter in a picker or allow use of the credential after metadata tampering', async () => {
+    const store = new MemoryStore();
+    const credentials = new Credentials(store);
+    await credentials.import('desk', PSK, UID, { companyIdentifier: 1, dataPrefix: 'abcd', mask: 'ffff' });
+    const original = store.records.get('desk')!;
+    for (const manufacturerData of [undefined, { companyIdentifier: 2, dataPrefix: 'abcd', mask: 'ffff' },
+      { companyIdentifier: 1, dataPrefix: 'abab', mask: 'ffff' }, { companyIdentifier: 1, dataPrefix: 'abcd', mask: '0000' }]) {
+      store.records.set('desk', { ...original, manufacturerData });
+      expect(await credentials.list()).toEqual([]);
+      await expect(credentials.load('desk')).rejects.toThrow('Damaged credential');
+    }
+  });
+
+  it('updates the filter atomically without rotating the PSK or changing the UID', async () => {
+    const { credentials } = await importFixture();
+    const results = await Promise.allSettled([
+      credentials.setManufacturerData('desk', { companyIdentifier: 0 }),
+      credentials.setManufacturerData('desk', { companyIdentifier: 65535 }),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(await credentials.list()).toEqual([{ name: 'desk', uid: UID,
+      manufacturerData: { companyIdentifier: results[0]?.status === 'fulfilled' ? 0 : 65535 } }]);
+    await credentials.setManufacturerData('desk', undefined);
+    const loaded = await credentials.load('desk');
+    expectFixturePsk(loaded.psk);
+    expect(loaded.uid).toBe(UID);
+    expect(loaded.manufacturerData).toBeUndefined();
+  });
+
+  it('does not restore filters removed after another editor opened', async () => {
+    const store = new MemoryStore();
+    const first = new Credentials(store);
+    await first.import('desk', PSK, UID, { companyIdentifier: 1, dataPrefix: 'a001', mask: 'ffff' });
+    const [shown] = await first.list();
+    await new Credentials(store).setManufacturerData('desk', undefined);
+    await expect(first.setManufacturerData('desk', { ...shown!.manufacturerData, companyIdentifier: 2 }, shown))
+      .rejects.toThrow('Profile changed since the editor opened');
+    expect(await first.list()).toEqual([{ name: 'desk', uid: UID }]);
+  });
+
+  it('rejects invalid filter data at profile import without persisting anything', async () => {
+    const credentials = new Credentials(new MemoryStore());
+    const invalid = [null, {}, { companyIdentifier: '0' }, { companyIdentifier: -1 }, { companyIdentifier: 65536 },
+      { companyIdentifier: 1.5 }, { companyIdentifier: 0, dataPrefix: 'abc' }, { companyIdentifier: 0, dataPrefix: 'zz' },
+      { companyIdentifier: 0, mask: 'ff' }, { companyIdentifier: 0, dataPrefix: '0102', mask: 'ff' }];
+    for (const manufacturerData of invalid) {
+      const profile = JSON.stringify({ version: 1, name: 'desk', psk: PSK, manufacturerData });
+      await expect(credentials.importProfile(profile)).rejects.toThrow();
+    }
+    expect(await credentials.list()).toEqual([]);
+  });
+
   it('persists a PSK with no local password and reloads it using a non-extractable wrapping key', async () => {
     const store = new MemoryStore();
     await new Credentials(store).import('desk', PSK);
     const record = store.records.get('desk')!;
-    expect(record.version).toBe(2);
+    expect(record.version).toBe(3);
     const { key } = record;
     expect(key.extractable).toBe(false);
     await expect(crypto.subtle.exportKey('raw', key)).rejects.toThrow();
@@ -67,7 +214,7 @@ describe('named credentials', () => {
   it('persists the authenticated UID alongside the encrypted import', async () => {
     const { store } = await importFixture();
     const record = store.records.get('desk')!;
-    expect(record).toMatchObject({ name: 'desk', uid: UID, version: 2 });
+    expect(record).toMatchObject({ name: 'desk', uid: UID, version: 3 });
     expect(Object.keys(record).sort()).toEqual(['ciphertext', 'iv', 'key', 'name', 'uid', 'version']);
     expect(record.iv).toHaveLength(12);
     const credentials = new Credentials(store);
