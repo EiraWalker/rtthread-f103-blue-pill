@@ -263,6 +263,41 @@ it('cancels a pending open, and late completion or old close cannot target a rep
   } finally { await next.close(); }
 });
 
+it('never sends queued old bytes to a replacement TCP connection after a late write completes', async () => {
+  let completeOldWrite!: () => void;
+  const oldWrite = new Promise<void>((resolve) => { completeOldWrite = resolve; });
+  const native = {
+    open: vi.fn<TcpSocketPlugin['open']>().mockResolvedValue(undefined),
+    read: vi.fn<TcpSocketPlugin['read']>(),
+    write: vi.fn<TcpSocketPlugin['write']>().mockReturnValueOnce(oldWrite).mockResolvedValue(undefined),
+    close: vi.fn<TcpSocketPlugin['close']>().mockResolvedValue(undefined),
+  };
+  const endpoint = tcpEndpoint('127.0.0.1', '2324');
+  const first = await openAndroidTcp(endpoint, undefined, native);
+  try {
+    const rejected = Promise.all([
+      expect(first.write(Uint8Array.of(0x58))).rejects.toThrow(/closed/),
+      expect(first.write(Uint8Array.of(0x59))).rejects.toThrow(/closed/),
+    ]);
+    expect(native.write).toHaveBeenCalledExactlyOnceWith({ id: first.id, data: 'WA==' });
+    await first.close();
+    await rejected;
+
+    const next = await openAndroidTcp(endpoint, undefined, native);
+    try {
+      expect(next.id).not.toBe(first.id);
+      await next.write(Uint8Array.of(0x5a));
+      completeOldWrite();
+      // A second fresh send gives the old completion a chance to resume its drain.
+      await next.write(Uint8Array.of(0xff));
+      expect(native.write.mock.calls.map(([options]) => options)).toEqual([
+        { id: first.id, data: 'WA==' }, { id: next.id, data: 'Wg==' }, { id: next.id, data: '/w==' },
+      ]);
+      expect(native.close).toHaveBeenCalledExactlyOnceWith({ id: first.id });
+    } finally { await next.close(); }
+  } finally { completeOldWrite(); await first.close(); }
+});
+
 it('times out a non-completing socket open and never starts I/O on it', async () => {
   vi.useFakeTimers();
   const native = {
