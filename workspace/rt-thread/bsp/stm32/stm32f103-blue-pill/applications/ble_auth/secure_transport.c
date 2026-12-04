@@ -617,6 +617,12 @@ static int change_config(const uint8_t *key, int action)
     int result;
     if (!ready || rt_mutex_take(&guard, RT_WAITING_FOREVER) != RT_EOK)
         return -RT_ENOSYS;
+    if (action == 3 && bp_store_enabled())
+    {
+        /* Enabling an already enabled shell must not close its session. */
+        rt_mutex_release(&guard);
+        return RT_EOK;
+    }
     clear_session();
     discard_wire();
     if (action == 0)

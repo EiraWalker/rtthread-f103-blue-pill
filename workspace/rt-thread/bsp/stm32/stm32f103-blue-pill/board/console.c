@@ -22,7 +22,7 @@ enum secret_tail
     SECRET_TAIL_NONE,
     SECRET_TAIL_OPTIONAL_LF,
     SECRET_TAIL_LINE,
-    SECRET_TAIL_COMMAND_LF,
+    SECRET_TAIL_PREFIX_LF,
 };
 
 /* A handoff changes who owns FinSH, not where late hidden input can arrive. */
@@ -30,7 +30,7 @@ static enum secret_tail usb_secret_tail, uart_secret_tail;
 
 static bool secret_line_pending(enum secret_tail tail)
 {
-    return tail == SECRET_TAIL_LINE || tail == SECRET_TAIL_COMMAND_LF;
+    return tail == SECRET_TAIL_LINE || tail == SECRET_TAIL_PREFIX_LF;
 }
 
 static int filter_secret_tail(enum secret_tail *tail, int input)
@@ -42,11 +42,11 @@ static int filter_secret_tail(enum secret_tail *tail, int input)
         *tail = SECRET_TAIL_NONE;
         return input == '\n' ? ST_CDC_INPUT_NO_DATA : input;
     }
-    if (*tail == SECRET_TAIL_COMMAND_LF)
+    if (*tail == SECRET_TAIL_PREFIX_LF)
     {
         *tail = SECRET_TAIL_LINE;
         if (input == '\n')
-            return ST_CDC_INPUT_NO_DATA; /* LF belongs to the MSH command. */
+            return ST_CDC_INPUT_NO_DATA; /* LF belongs to the command or confirmation. */
     }
     if (*tail == SECRET_TAIL_LINE)
     {
@@ -342,7 +342,7 @@ int bp_console_secret_byte(void)
         }
         else
             byte = local_uart_byte();
-        if (byte >= 0 && secret_command_lf)
+        if (byte >= 0 && byte != 3 && secret_command_lf)
         {
             secret_command_lf = false;
             if (byte == '\n')
@@ -355,13 +355,13 @@ int bp_console_secret_byte(void)
     return byte;
 }
 
-void bp_console_secret_end(int delimiter)
+void bp_console_secret_end(int delimiter, bool confirmation_lf_pending)
 {
     rt_base_t flags = rt_hw_interrupt_disable();
     enum secret_tail *tail = last_local_usb ? &usb_secret_tail : &uart_secret_tail;
 
     if (delimiter < 0)
-        *tail = secret_command_lf ? SECRET_TAIL_COMMAND_LF : SECRET_TAIL_LINE;
+        *tail = (secret_command_lf || confirmation_lf_pending) ? SECRET_TAIL_PREFIX_LF : SECRET_TAIL_LINE;
     else
     {
         *tail = delimiter == '\r' ? SECRET_TAIL_OPTIONAL_LF : SECRET_TAIL_NONE;

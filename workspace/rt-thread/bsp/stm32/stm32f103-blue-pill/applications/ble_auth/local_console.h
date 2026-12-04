@@ -14,6 +14,6 @@ bool bp_console_is_local(void);
 uint32_t bp_console_ble_owner(void);
 /* Read only the originating transport: -1 means no data, -2 means lost. */
 int bp_console_secret_byte(void);
-/* Pass the consumed CR/LF, or -1 to discard input through the next line. */
-void bp_console_secret_end(int delimiter);
+/* On cancellation, discard through the next line, ignoring any pending confirmation LF first. */
+void bp_console_secret_end(int delimiter, bool confirmation_lf_pending);
 #endif

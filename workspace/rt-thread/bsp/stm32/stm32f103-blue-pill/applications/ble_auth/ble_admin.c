@@ -7,6 +7,9 @@
 #include "secure_transport.h"
 
 #define DISCONNECT_FLUSH_MS 100
+#define KEY_INPUT_MS 60000
+
+static const char key_input_prompt[] = "ble: enter 64 hex digits, then Enter (hidden); Ctrl+C cancels\n";
 
 static int hex_nibble(int c)
 {
@@ -19,18 +22,31 @@ static int hex_nibble(int c)
     return -1;
 }
 
-static int read_key(void)
+static int report_config_result(int result)
+{
+    if (result == RT_EOK)
+        rt_kprintf("ble: configuration saved\n");
+    else
+        rt_kprintf("ble: rejected; configuration not saved\n");
+    return result;
+}
+
+static int read_key(bool confirm)
 {
     uint8_t key[32] = {0};
     unsigned int count = 0;
-    bool valid = true;
-    const rt_tick_t started = rt_tick_get();
+    bool valid = true, skip_lf = false, declined = false;
+    int answer = -1;
+    rt_tick_t started = rt_tick_get();
     int result = -RT_EINVAL;
     int delimiter = -1;
 
     bp_secure_local_input(true);
-    rt_kprintf("ble: enter 64 hex digits, then Enter (hidden); Ctrl+C cancels\n");
-    while ((rt_tick_t)(rt_tick_get() - started) < rt_tick_from_millisecond(60000))
+    if (confirm)
+        rt_kprintf("ble: replace existing key? (y/n)\n");
+    else
+        rt_kprintf("ble: enter 64 hex digits for initial PSK, then Enter (hidden); Ctrl+C cancels\n");
+    while ((rt_tick_t)(rt_tick_get() - started) < rt_tick_from_millisecond(KEY_INPUT_MS))
     {
         int c = bp_console_secret_byte();
         int nibble;
@@ -41,12 +57,35 @@ static int read_key(void)
             rt_thread_mdelay(1);
             continue;
         }
+        if (skip_lf)
+        {
+            skip_lf = false;
+            if (c == '\n')
+                continue;
+        }
         if (c == '\r' || c == '\n')
         {
+            if (confirm && valid && (answer == 'y' || answer == 'Y') && bp_console_is_local())
+            {
+                confirm = false;
+                skip_lf = c == '\r';
+                started = rt_tick_get();
+                rt_kprintf("%s", key_input_prompt);
+                continue;
+            }
             delimiter = c;
-            if (valid && count == 64 && bp_console_is_local())
+            if (confirm)
+                declined = true;
+            else if (valid && count == 64 && bp_console_is_local())
                 result = bp_secure_set_key(key);
             break;
+        }
+        if (confirm)
+        {
+            if (answer != -1)
+                valid = false;
+            answer = c;
+            continue;
         }
         nibble = hex_nibble(c);
         if (nibble < 0 || count >= 64)
@@ -58,11 +97,16 @@ static int read_key(void)
         }
     }
     bp_auth_wipe(key, sizeof(key));
-    bp_console_secret_end(delimiter);
+    bp_console_secret_end(delimiter, skip_lf);
     bp_secure_local_input(false);
     if (delimiter < 0)
         rt_kprintf("ble: hidden input canceled; press Enter on the original console to resync\n");
-    return result;
+    if (declined)
+    {
+        rt_kprintf("ble: key replacement canceled\n");
+        return RT_EOK;
+    }
+    return report_config_result(result);
 }
 
 enum ble_command
@@ -70,7 +114,6 @@ enum ble_command
     BLE_INVALID = -1,
     BLE_HELP,
     BLE_PROFILE,
-    BLE_KEY_PROVISION,
     BLE_KEY_SET,
     BLE_KEY_ERASE,
     BLE_KEY_STATUS,
@@ -89,12 +132,11 @@ static const struct
 {
     [BLE_HELP]          = {"help",          "Show BLE command help"},
     [BLE_PROFILE]       = {"profile",       "Read manufacturer data (local only)"},
-    [BLE_KEY_PROVISION] = {"key provision", "Set initial PSK (local only)"},
     [BLE_KEY_SET]       = {"key set",       "Set or replace PSK (local only)"},
-    [BLE_KEY_ERASE]     = {"key erase",     "Erase PSK (local only)"},
-    [BLE_KEY_STATUS]    = {"key status",    "Show PSK status (local only)"},
-    [BLE_MSH_ENABLE]    = {"msh enable",    "Enable BLE MSH (local only)"},
-    [BLE_MSH_DISABLE]   = {"msh disable",   "Disable BLE MSH (local only)"},
+    [BLE_KEY_ERASE]     = {"key erase",     "Erase PSK"},
+    [BLE_KEY_STATUS]    = {"key status",    "Show PSK status"},
+    [BLE_MSH_ENABLE]    = {"msh enable",    "Enable BLE MSH"},
+    [BLE_MSH_DISABLE]   = {"msh disable",   "Disable BLE MSH"},
     [BLE_AUTH_STATUS]   = {"auth status",   "Show BLE authentication status"},
     [BLE_DISCONNECT]    = {"disconnect",    "Disconnect BLE session"},
 };
@@ -165,17 +207,16 @@ static int ble(int argc, char **argv)
         }
         return result;
     }
-    if (!bp_console_is_local())
-    {
-        rt_kprintf("ble: key and MSH settings require local USB/UART\n");
-        return -RT_EPERM;
-    }
-
     switch (command)
     {
     case BLE_PROFILE:
     {
         char hex[BLUEPILL_DX32_MANUFACTURER_HEX_SIZE];
+        if (!bp_console_is_local())
+        {
+            rt_kprintf("ble: profile unavailable while BLE is connected\n");
+            return -RT_EPERM;
+        }
         result = bluepill_dx32_read_manufacturer(hex);
         if (!bp_console_is_local())
             return -RT_EPERM;
@@ -190,18 +231,13 @@ static int ble(int argc, char **argv)
         rt_kprintf("ble: key %s\n", configured ? "configured" : "not configured");
         return RT_EOK;
     case BLE_KEY_SET:
-        result = read_key();
-        break;
-    case BLE_KEY_PROVISION:
-        /* All key-changing commands run on this same FinSH thread. */
-        bp_secure_status(&configured, &enabled, &state);
-        if (configured)
+        if (!bp_console_is_local())
         {
-            rt_kprintf("ble: key already configured\n");
-            return -RT_EBUSY;
+            rt_kprintf("ble: key set requires USB/UART for secure provisioning\n");
+            return -RT_EPERM;
         }
-        result = read_key();
-        break;
+        bp_secure_status(&configured, &enabled, &state);
+        return read_key(configured);
     case BLE_KEY_ERASE:
         result = bp_secure_erase_key();
         break;
@@ -215,10 +251,6 @@ static int ble(int argc, char **argv)
         return -RT_EINVAL;
     }
 
-    if (result == RT_EOK)
-        rt_kprintf("ble: configuration saved\n");
-    else
-        rt_kprintf("ble: rejected; configuration not saved\n");
-    return result;
+    return report_config_result(result);
 }
 MSH_CMD_EXPORT(ble, Manage authenticated BLE MSH);

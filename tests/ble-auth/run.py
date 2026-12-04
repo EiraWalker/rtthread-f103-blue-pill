@@ -121,8 +121,8 @@ def build_script(elf, out, active_low=False):
     phase('challenge', *inp(3, a[0]), delay('0.100'))
     phase('proof', *inp(3, a[2]), delay('0.200'))
     phase('shell', *inp(3, frame(0x10, 1, b'version\r', a[4])), delay('0.250'))
-    phase('remote-key-rejected', *inp(3, frame(0x10, 2, b'ble key status\r', a[4])), delay('0.200'))
-    phase('duplicate-rejected', *inp(3, frame(0x10, 2, b'ble key status\r', a[4])), delay('0.200'))
+    phase('remote-key-rejected', *inp(3, frame(0x10, 2, b'ble key set\r', a[4])), delay('0.200'))
+    phase('duplicate-rejected', *inp(3, frame(0x10, 2, b'ble key set\r', a[4])), delay('0.200'))
     phase('reconnect-challenge', down, delay('0.025'), up, delay('1.125'), *inp(3, b'\x1d' + b[0]), delay('0.120'))
     phase('old-proof-rejected', *inp(3, a[2]), delay('1.200'))
     phase('reboot', down, delay('0.025'), 'machine Reset', down, 'sysbus.cpu VectorTableOffset 0x08000000',
@@ -134,6 +134,7 @@ def build_script(elf, out, active_low=False):
     phase('telemetry-connected-no-auth', up, delay('5.500'))
     phase('stack-watermarks', *inp(1, b'ps\r'), delay('0.250'))
     phase('cancel-local-provisioning', down, delay('0.035'), *inp(1, b'ble key set\r'), delay('0.040'),
+          *inp(1, b'y\r'), delay('0.040'),
           *inp(1, KEY.hex().encode()[:32]), *inp(1, b'\x03'), delay('0.240'),
           *inp(1, KEY.hex().encode()[32:] + b'\r'), delay('0.080'),
           *inp(1, b'ble key status\r'), delay('0.200'))
@@ -247,7 +248,8 @@ def main():
             require(b'assertion failed at function:' not in capture.read_bytes(),
                     f'RT-Thread assertion in {capture.name}')
     require(base.PROMPT in local('boot'), 'local prompt missing at boot')
-    require(b'ble: rejected' in local('legacy-rejected') and not ble('legacy-rejected'),
+    require(b'BLE shell commands:' in local('legacy-rejected') and b'ble: command failed' in local('legacy-rejected')
+            and not ble('legacy-rejected'),
             'legacy BLE admission was not rejected')
     require(local('provision').count(b'configuration saved') == 2, 'local provisioning did not persist both settings')
     require(KEY.hex().encode() not in local('provision') and not ble('provision'), 'provisioning leaked to output')
@@ -259,7 +261,8 @@ def main():
     decoded = b''.join(load_frames(joined, a[5])); (out / 'authenticated-msh.txt').write_bytes(decoded)
     require(base.PROMPT in decoded and b'version\r\n' in decoded and b'RT-Thread' in decoded,
             'authenticated native prompt or reply missing')
-    require(b'key and MSH settings require local USB/UART' in decoded, 'remote key administration was not rejected')
+    require(b'ble: key set requires USB/UART for secure provisioning' in decoded and b'(hidden)' not in decoded,
+            'remote key set was not rejected before hidden input')
     require(not ble('duplicate-rejected') and not ble('old-proof-rejected'), 'stale traffic produced BLE output')
     require(ble('reconnect-challenge') == b[1], 'reconnect wire challenge differs from peer')
     require(b'ble: key configured' in local('reboot'), 'stored key missing after reset')
