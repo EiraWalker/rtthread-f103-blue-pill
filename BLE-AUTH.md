@@ -12,6 +12,8 @@ After a timeout or Ctrl+C during hidden input, press Enter on the same console b
 
 ### Wired Profile metadata
 
+Run `ble` or `ble help` for the complete command list, including local-only restrictions. Invalid or incomplete arguments print the same help and return an invalid-argument error; operation failures retain their own error responses.
+
 The client starts on an explicitly selected local port. Ctrl+U (`0x15`) clears the local FinSH edit line without executing it; wait for `@PROFILE1 READY` followed by the native MSH prompt before sending a command. A boot or USB-attach prompt alone is not an acknowledgement. The normal local-console priority can revoke BLE shell ownership, but does not disconnect the radio. Ctrl+U cannot reset the protected hidden-input reader; follow its same-console resync instructions after an interrupted key write.
 
 On the trusted USB CDC or UART1 console, `ble profile` reads the module's current Manufacturer Specific Data. It returns exactly one `@PROFILE1 MFG <value>` result line, where the value is a hex byte sequence, `none` (empty), `busy` (radio connected or link transition), or `error` (no valid reply). Hex bytes are the AD value only: two little-endian company identifier bytes followed by optional payload bytes, with no AD length or type byte. There is no mask in the advertisement. This is a wired management command, not a BPM1 frame, and returns no key material.

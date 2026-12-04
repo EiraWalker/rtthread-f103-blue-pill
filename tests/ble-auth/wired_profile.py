@@ -37,6 +37,18 @@ def main():
     def phase(name, *steps):
         auth.capture_phase(script, out, name, *steps, *command, delay('0.500'))
 
+    help_cases = (
+        ('help-explicit', b'ble help\r', True),
+        ('help-bare', b'ble\r', True),
+        ('help-unknown', b'ble bogus\r', False),
+        ('help-incomplete', b'ble key\r', False),
+        ('help-invalid-action', b'ble msh bogus\r', False),
+        ('help-extra-arg', b'ble profile extra\r', False),
+        ('help-partial-name', b'ble prof\r', False),
+    )
+    for name, cmd, _ in help_cases:
+        auth.capture_phase(script, out, name, *inp(1, cmd), delay('0.150'))
+
     maximum = '1234' + 'AB' * 16
     phase('valid', 'sysbus.dx32Peer ArmManufacturer "584422345000000F" false 0 true')
     phase('max', f'sysbus.dx32Peer ArmManufacturer "{maximum}" false 0 true')
@@ -71,6 +83,31 @@ def main():
     sync = (out / 'sync.uart').read_bytes()
     auth.require(sync.endswith(b'\r\n@PROFILE1 READY\r\n\r\n' + auth.base.PROMPT),
                  f'local Ctrl+U did not clear input and emit readiness: {sync!r}')
+    expected_help = [
+        b'BLE shell commands:',
+        b'ble help           - Show BLE command help',
+        b'ble profile        - Read manufacturer data (local only)',
+        b'ble key provision  - Set initial PSK (local only)',
+        b'ble key set        - Set or replace PSK (local only)',
+        b'ble key erase      - Erase PSK (local only)',
+        b'ble key status     - Show PSK status (local only)',
+        b'ble msh enable     - Enable BLE MSH (local only)',
+        b'ble msh disable    - Disable BLE MSH (local only)',
+        b'ble auth status    - Show BLE authentication status',
+        b'ble disconnect     - Disconnect BLE session',
+    ]
+    for name, _, success in help_cases:
+        local = (out / (name + '.uart')).read_bytes()
+        rows = local.splitlines()
+        auth.require(rows.count(expected_help[0]) == 1, f'{name}: help heading missing or duplicated: {local!r}')
+        start = rows.index(expected_help[0])
+        auth.require(rows[start:start + len(expected_help)] == expected_help and local.endswith(auth.base.PROMPT),
+                     f'{name}: wrong help output: {local!r}')
+        auth.require((b'ble: command failed' not in local) == success,
+                     f'{name}: wrong command result: {local!r}')
+        auth.require(b'@PROFILE1 MFG' not in local and b'enter 64 hex digits' not in local and
+                     not (out / (name + '.ble.uart')).read_bytes(),
+                     f'{name}: help must not execute a management command')
     provision = (out / 'provision.uart').read_bytes()
     hidden_prompt = b'ble: enter 64 hex digits, then Enter (hidden); Ctrl+C cancels'
     auth.require(hidden_prompt in provision and b'ble: configuration saved' in provision
