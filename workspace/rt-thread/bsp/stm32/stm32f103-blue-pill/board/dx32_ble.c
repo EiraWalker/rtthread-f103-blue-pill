@@ -19,6 +19,8 @@ static volatile rt_uint32_t link_epoch;
 static void (*transport_wakeup)(void);
 static rt_uint8_t rx_fault;
 static rt_bool_t disconnecting, disconnect_saw_down;
+static rt_bool_t managing;
+enum dx32_tx_mode { DX32_TRANSPARENT, DX32_DISCONNECT, DX32_MANAGEMENT };
 /* The owner holds tx_lock for a whole record. IRQ-masked access to the
  * published job keeps the ISR from retaining a pointer into its stack. */
 struct dx32_tx_job
@@ -29,7 +31,8 @@ struct dx32_tx_job
     rt_tick_t start;
     rt_bool_t (*can_start)(rt_uint32_t);
     rt_err_t result;
-    rt_uint8_t auth_frame, control, started, rx_lost;
+    enum dx32_tx_mode mode;
+    rt_uint8_t auth_frame, started, rx_lost;
 };
 static struct dx32_tx_job *tx_job;
 static struct rt_completion tx_done;
@@ -56,6 +59,7 @@ static rt_uint32_t tx_fault_epoch;
 #define DX32_TX_WAIT_TICKS ((40 * RT_TICK_PER_SECOND + 999) / 1000)
 #define DX32_DISCONNECT_LOCK_TICKS ((80 * RT_TICK_PER_SECOND + 999) / 1000)
 #define DX32_DISCONNECT_WAIT_TICKS ((250 * RT_TICK_PER_SECOND + 999) / 1000)
+#define DX32_MANAGEMENT_WAIT_TICKS ((350 * RT_TICK_PER_SECOND + 999) / 1000)
 
 static rt_bool_t link_pin_valid(void)
 {
@@ -165,7 +169,7 @@ rt_bool_t bluepill_dx32_disconnect_pending(void)
 rt_bool_t bluepill_dx32_link(rt_uint32_t *epoch)
 {
     rt_base_t flags = rt_hw_interrupt_disable();
-    rt_bool_t connected = link_is_connected();
+    rt_bool_t connected = !managing && link_is_connected();
 
     if (epoch != RT_NULL)
         *epoch = link_epoch;
@@ -190,12 +194,14 @@ rt_bool_t bluepill_dx32_rx_full(void)
 int bluepill_dx32_read_byte(void)
 {
     rt_uint8_t byte;
+    if (managing)
+        return -1;
     if (bluepill_dx32_rx_full())
         return -RT_EFULL;
     return dx32_uart != RT_NULL && rt_device_read(dx32_uart, 0, &byte, 1) == 1 ? byte : -1;
 }
 
-void bluepill_dx32_discard_rx(void)
+static void discard_rx_locked(void)
 {
     rt_uint8_t discarded[16];
 
@@ -205,6 +211,12 @@ void bluepill_dx32_discard_rx(void)
         {
         }
     rx_fault = RT_FALSE;
+}
+
+void bluepill_dx32_discard_rx(void)
+{
+    if (!managing)
+        discard_rx_locked();
 }
 
 static rt_bool_t link_edge_unhandled(void)
@@ -219,13 +231,25 @@ static rt_bool_t tx_epoch_live(rt_uint32_t epoch)
     return link_epoch == epoch && link_is_connected() && !link_edge_unhandled();
 }
 
+/* Module switches to transparent mode on connect (manual V1.1 §18).
+ * A latched edge is enough to abort, even if PB4 already fell again. */
+static rt_bool_t management_epoch_live(rt_uint32_t epoch)
+{
+    return link_epoch == epoch && link_pin_valid() && !link_is_connected() && !link_edge_unhandled();
+}
+
+static rt_bool_t job_epoch_live(const struct dx32_tx_job *job)
+{
+    return job->mode == DX32_MANAGEMENT ? management_epoch_live(job->epoch) : tx_epoch_live(job->epoch);
+}
+
 /* Caller masks IRQs. A TX failure or truncation forbids appending data. */
 static void tx_retire(struct dx32_tx_job *job, rt_err_t result, rt_bool_t fault)
 {
     USART3->CR1 &= ~DX32_TX_IRQS;
     tx_job = RT_NULL;
     job->result = result;
-    if (fault && (!job->control || job->started))
+    if (fault && job->mode != DX32_MANAGEMENT && (job->mode == DX32_TRANSPARENT || job->started))
     {
         tx_fault = RT_TRUE;
         tx_fault_epoch = job->epoch;
@@ -257,7 +281,7 @@ void bluepill_dx32_after_rx_isr(rt_uint32_t entry_sr)
     }
     if (job == RT_NULL)
         goto out;
-    if (!tx_epoch_live(job->epoch))
+    if (!job_epoch_live(job))
     {
         fault = job->started;
         goto finish;
@@ -288,7 +312,7 @@ void bluepill_dx32_after_rx_isr(rt_uint32_t entry_sr)
     }
     if (!job->remaining || !(sr & USART_SR_TXE))
         goto out;
-    if (!job->started && disconnecting && !job->control)
+    if (!job->started && disconnecting && job->mode == DX32_TRANSPARENT)
     {
         result = -RT_EBUSY;
         goto finish;
@@ -324,20 +348,20 @@ out:
 /* Caller holds tx_lock. Completion is bounded even if TXE/TC never arrives. */
 static rt_err_t send_locked(const void *bytes, rt_size_t size, rt_uint32_t expected_epoch,
                             rt_bool_t auth_frame, rt_bool_t (*can_start)(rt_uint32_t),
-                            rt_uint32_t owner, rt_bool_t control)
+                            rt_uint32_t owner, enum dx32_tx_mode mode)
 {
     struct dx32_tx_job job =
     {
         .next = bytes, .remaining = size, .epoch = expected_epoch, .owner = owner,
-        .can_start = can_start, .auth_frame = auth_frame, .control = control,
+        .can_start = can_start, .auth_frame = auth_frame, .mode = mode,
     };
     rt_base_t flags = rt_hw_interrupt_disable();
 
-    if (disconnecting != control)
+    if (disconnecting != (mode == DX32_DISCONNECT) || managing != (mode == DX32_MANAGEMENT))
         job.result = -RT_EBUSY;
-    else if (!tx_epoch_live(expected_epoch) ||
-             (!control && tx_fault && tx_fault_epoch == expected_epoch) ||
-             (control && ((USART3->CR1 & (USART_CR1_UE | USART_CR1_TE | DX32_TX_IRQS)) !=
+    else if (!job_epoch_live(&job) ||
+             (mode == DX32_TRANSPARENT && tx_fault && tx_fault_epoch == expected_epoch) ||
+             (mode != DX32_TRANSPARENT && ((USART3->CR1 & (USART_CR1_UE | USART_CR1_TE | DX32_TX_IRQS)) !=
                           (USART_CR1_UE | USART_CR1_TE) || !(USART3->SR & USART_SR_TC))))
         job.result = -RT_EIO;
     else
@@ -373,7 +397,7 @@ static rt_err_t write_uart(const void *bytes, rt_size_t size, rt_uint32_t epoch,
     result = rt_mutex_take(&tx_lock, RT_WAITING_FOREVER);
     if (result == RT_EOK)
     {
-        result = send_locked(bytes, size, epoch, auth_frame, can_start, owner, RT_FALSE);
+        result = send_locked(bytes, size, epoch, auth_frame, can_start, owner, DX32_TRANSPARENT);
         rt_mutex_release(&tx_lock);
     }
     return result;
@@ -388,7 +412,7 @@ rt_err_t bluepill_dx32_disconnect(rt_uint32_t expected_epoch)
 
     if (!bluepill_dx32_ready() || !link_pin_valid())
         result = -RT_EIO;
-    else if (disconnecting)
+    else if (disconnecting || managing)
         result = -RT_EBUSY;
     else if (!link_is_connected())
     {
@@ -413,7 +437,7 @@ rt_err_t bluepill_dx32_disconnect(rt_uint32_t expected_epoch)
 
         locked = RT_TRUE;
         result = send_locked(command, sizeof(command) - 1u, expected_epoch, RT_FALSE,
-                             RT_NULL, 0, RT_TRUE);
+                             RT_NULL, 0, DX32_DISCONNECT);
         start = rt_tick_get();
         for (;;)
         {
@@ -442,6 +466,113 @@ rt_err_t bluepill_dx32_disconnect(rt_uint32_t expected_epoch)
     rt_hw_interrupt_enable(flags);
     if (locked)
         rt_mutex_release(&tx_lock);
+    return result;
+}
+
+static rt_err_t manufacturer_response(char hex[BLUEPILL_DX32_MANUFACTURER_HEX_SIZE], rt_uint32_t epoch)
+{
+    static const char prefix[] = "+ADVDATA=";
+    char line[sizeof(prefix) + BLUEPILL_DX32_MANUFACTURER_HEX_SIZE - 2u];
+    rt_size_t length = 0;
+    rt_bool_t invalid = RT_FALSE, cr = RT_FALSE;
+    rt_tick_t started = rt_tick_get();
+
+    while (rt_tick_get() - started < DX32_MANAGEMENT_WAIT_TICKS)
+    {
+        rt_uint8_t byte;
+        rt_base_t flags = rt_hw_interrupt_disable();
+        rt_bool_t live = management_epoch_live(epoch);
+        rt_bool_t fault = bluepill_dx32_rx_full();
+        rt_bool_t received = live && !fault && rt_device_read(dx32_uart, 0, &byte, 1) == 1;
+        rt_hw_interrupt_enable(flags);
+        if (!live)
+            return -RT_EBUSY;
+        if (fault)
+            return -RT_EIO;
+        if (!received)
+        {
+            rt_thread_mdelay(1);
+            continue;
+        }
+        /* The module terminates records with CRLF; a lone CR is incomplete. */
+        if (byte == '\r')
+        {
+            invalid = invalid || cr;
+            cr = RT_TRUE;
+            continue;
+        }
+        if (byte != '\n' || !cr)
+        {
+            if (cr || byte == '\n' || length == sizeof(line))
+                invalid = RT_TRUE;
+            else
+                line[length++] = byte;
+            cr = RT_FALSE;
+            continue;
+        }
+        cr = RT_FALSE;
+        if (length >= sizeof(prefix) - 1u && rt_memcmp(line, prefix, sizeof(prefix) - 1u) == 0)
+        {
+            rt_size_t count = length - (sizeof(prefix) - 1u);
+            if (invalid || (count && (count < 4u || count % 2u)))
+                return -RT_EINVAL;
+            for (rt_size_t i = 0; i < count; ++i)
+            {
+                char c = line[sizeof(prefix) - 1u + i];
+                if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'F') && !(c >= 'a' && c <= 'f'))
+                    return -RT_EINVAL;
+                hex[i] = c;
+            }
+            hex[count] = '\0';
+            return RT_EOK;
+        }
+        length = 0;
+        invalid = RT_FALSE;
+    }
+    return -RT_ETIMEOUT;
+}
+
+rt_err_t bluepill_dx32_read_manufacturer(char hex[BLUEPILL_DX32_MANUFACTURER_HEX_SIZE])
+{
+    static const char command[] = "AT+ADVDATA\r\n";
+    rt_err_t result;
+    rt_uint32_t epoch;
+    rt_base_t flags;
+
+    if (!hex || !bluepill_dx32_ready())
+        return -RT_EIO;
+    hex[0] = '\0';
+    result = rt_mutex_take(&tx_lock, DX32_DISCONNECT_LOCK_TICKS);
+    if (result != RT_EOK)
+        return -RT_EBUSY;
+
+    flags = rt_hw_interrupt_disable();
+    epoch = link_epoch;
+    if (disconnecting || managing || !management_epoch_live(epoch))
+    {
+        rt_hw_interrupt_enable(flags);
+        rt_mutex_release(&tx_lock);
+        return -RT_EBUSY;
+    }
+    managing = RT_TRUE;
+    discard_rx_locked();
+    rt_hw_interrupt_enable(flags);
+
+    result = send_locked(command, sizeof(command) - 1u, epoch, RT_FALSE, RT_NULL, 0, DX32_MANAGEMENT);
+    if (result == RT_EOK)
+        result = manufacturer_response(hex, epoch);
+
+    flags = rt_hw_interrupt_disable();
+    if (!management_epoch_live(epoch))
+        result = -RT_EBUSY;
+    discard_rx_locked();
+    managing = RT_FALSE;
+    rt_hw_interrupt_enable(flags);
+    rt_mutex_release(&tx_lock);
+    if (transport_wakeup)
+        transport_wakeup();
+    if (result != RT_EOK)
+        hex[0] = '\0';
     return result;
 }
 

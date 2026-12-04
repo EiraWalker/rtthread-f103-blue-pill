@@ -10,6 +10,16 @@ This is for the independently verified 128 KiB Blue Pill build. It replaces the 
 
 After a timeout or Ctrl+C during hidden input, press Enter on the same console before issuing another command. The firmware discards through the end of that input line, even if the remainder arrives late or the other trusted console takes over. At command admission FinSH rechecks the owner generation before adding the line to history or dispatching it.
 
+### Wired Profile metadata
+
+The client starts on an explicitly selected local port. Ctrl+U (`0x15`) clears the local FinSH edit line without executing it; wait for `@PROFILE1 READY` followed by the native MSH prompt before sending a command. A boot or USB-attach prompt alone is not an acknowledgement. The normal local-console priority can revoke BLE shell ownership, but does not disconnect the radio. Ctrl+U cannot reset the protected hidden-input reader; follow its same-console resync instructions after an interrupted key write.
+
+On the trusted USB CDC or UART1 console, `ble profile` reads the module's current Manufacturer Specific Data. It returns exactly one `@PROFILE1 MFG <value>` result line, where the value is a hex byte sequence, `none` (empty), `busy` (radio connected or link transition), or `error` (no valid reply). Hex bytes are the AD value only: two little-endian company identifier bytes followed by optional payload bytes, with no AD length or type byte. There is no mask in the advertisement. This is a wired management command, not a BPM1 frame, and returns no key material.
+
+For an unconfigured device, `ble key provision` opens the same hidden-input reader and returns the same save acknowledgement as `ble key set`, but refuses to overwrite an existing PSK. Manual rotation and `ble msh enable|disable` remain separate local operations.
+
+The DX32 driver sends the read-only `AT+ADVDATA` query only when PB4 indicates a disconnected radio. It exclusively owns UART3 TX and RX during the transaction; a connect edge aborts subsequent writes and invalidates the reply. An already connected peer is not forced off. The design relies on the commissioned `AT+LED=2` status signal; software cannot retract a UART byte already in flight or detect a connection before the module signals it. Close competing BLE links before pairing. See the vendor's [DX32-PM1AT 技术手册 V1.1](https://www.bluetoothdx.com/support.html), §18 and AT command 22. Custom advertisement bytes are not retained across power cycles; repeat discovery setup or use a filter that matches stable bytes. The saved data is a discovery filter, never proof of identity.
+
 ## Windows BLE client
 
 Install Bleak with `python -m pip install bleak`, then run `python tools/bluepill_ble_shell.py --address XX:XX:XX:XX:XX:XX` with your module's BLE address. Alternatively, put just the address on one line in `tools/bluepill_ble_shell.address` (not tracked) and omit `--address`. Enter the PSK only at the hidden prompt.

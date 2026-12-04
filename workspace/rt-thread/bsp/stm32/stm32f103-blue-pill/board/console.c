@@ -102,9 +102,12 @@ static int local_uart_byte(void)
 }
 
 #ifdef BSP_USING_DX32_PM1AT
+#define PROFILE_SYNC_BYTE 0x15 /* Ctrl+U on the trusted local console. */
+
 static rt_thread_t shell_thread;
 static uint32_t ble_owner;
 static bool uart_override, last_local_usb, secret_command_lf;
+static bool profile_sync;
 static int console_rx_reset;
 static int replay_local = ST_CDC_INPUT_NO_DATA;
 
@@ -122,6 +125,14 @@ static int deliver_local_byte(int input, bool usb)
 {
     last_local_usb = usb;
     secret_command_lf = input == '\r';
+    /* Clear the local editor without executing a possibly unfinished line.
+     * Secret readers and quarantined input do not pass through this hook. */
+    if (input == PROFILE_SYNC_BYTE)
+    {
+        profile_sync = true;
+        console_rx_reset = 1;
+        return ST_CDC_INPUT_NO_DATA;
+    }
     return input;
 }
 
@@ -165,6 +176,9 @@ static bool local_preempts_ble(void)
     if (uart_override)
         bluepill_st_uart_discard_rx();
     close_ble();
+    /* Other takeover bytes are discarded. A trusted sync request still needs
+     * a reply on its port, after preserving the full owner/history reset. */
+    profile_sync = (uart_override ? uart : usb) == PROFILE_SYNC_BYTE;
     return true;
 }
 
@@ -237,9 +251,11 @@ int rt_hw_console_take_rx_reset(void)
 {
     rt_base_t key = rt_hw_interrupt_disable();
     int reset;
+    bool sync;
 
     if (bluepill_st_cdc_take_rx_reset())
     {
+        profile_sync = false;
         close_ble();
         uart_override = false;
         replay_local = ST_CDC_INPUT_NO_DATA;
@@ -247,8 +263,12 @@ int rt_hw_console_take_rx_reset(void)
             console_rx_reset = 1;
     }
     reset = console_rx_reset;
+    sync = profile_sync && reset != 0;
+    profile_sync = false;
     console_rx_reset = 0;
     rt_hw_interrupt_enable(key);
+    if (sync)
+        rt_kprintf("\n@PROFILE1 READY\n");
     return reset;
 }
 

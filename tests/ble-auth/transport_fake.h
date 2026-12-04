@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* Only the members and calls used by dx32_ble.c. These are not target layouts. */
 typedef intptr_t rt_base_t, rt_err_t, rt_ssize_t, rt_off_t;
@@ -27,6 +28,7 @@ typedef uint32_t rt_tick_t;
 #define RT_ENOENT 11
 #define RT_EPERM 13
 #define RT_UNUSED(x) ((void)(x))
+#define rt_memcmp memcmp
 #define rt_container_of(p, type, member) ((type *)((char *)(p) - offsetof(type, member)))
 #define RT_TICK_PER_SECOND 1000
 rt_tick_t rt_tick_get(void);

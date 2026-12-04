@@ -24,6 +24,9 @@ namespace Antmicro.Renode.Peripherals.UART
             seen = false;
             position = 0;
             replyBytes = 0;
+            command = DisconnectCommand;
+            reply = DisconnectReply;
+            edgeAfter = 0;
             ++generation;
         }
 
@@ -34,6 +37,14 @@ namespace Antmicro.Renode.Peripherals.UART
             this.dropLink = dropLink;
             initialHigh = port.BleLink.IsSet;
             armed = true;
+        }
+
+        public void ArmManufacturer(string payload, bool linkDuringReply, int edgeAfter, bool finishLine)
+        {
+            Arm("manufacturer", linkDuringReply);
+            command = Encoding.ASCII.GetBytes("AT+ADVDATA\r\n");
+            reply = Encoding.ASCII.GetBytes("\r\n+ADVDATA=" + payload + (finishLine ? "\r\n" : "\r"));
+            this.edgeAfter = edgeAfter;
         }
 
         public void Report()
@@ -50,8 +61,14 @@ namespace Antmicro.Renode.Peripherals.UART
         {
             if (!armed)
                 return;
-            position = value == Command[position] ? position + 1 : (value == Command[0] ? 1 : 0);
-            if (position != Command.Length)
+            position = value == command[position] ? position + 1 : (value == command[0] ? 1 : 0);
+            if (edgeAfter > 0 && position == edgeAfter)
+            {
+                armed = false;
+                port.SetBleLink(!initialHigh);
+                return;
+            }
+            if (position != command.Length)
                 return;
 
             // One-shot. The Python gate independently verifies the exact slot
@@ -59,9 +76,9 @@ namespace Antmicro.Renode.Peripherals.UART
             armed = false;
             seen = true;
             var ticket = generation;
-            for (int i = 0; i < Reply.Length; ++i)
+            for (int i = 0; i < reply.Length; ++i)
             {
-                byte replyByte = Reply[i];
+                byte replyByte = reply[i];
                 machine.ScheduleAction(TimeInterval.FromMicroseconds(3000 + (ulong)i * 1042), _ =>
                 {
                     if (ticket != generation)
@@ -79,13 +96,14 @@ namespace Antmicro.Renode.Peripherals.UART
                 }, "DX32 PB4 disconnected");
         }
 
-        private static readonly byte[] Command = Encoding.ASCII.GetBytes("AT+DSCET=1\r\n");
-        private static readonly byte[] Reply = Encoding.ASCII.GetBytes("OK\r\n");
+        private static readonly byte[] DisconnectCommand = Encoding.ASCII.GetBytes("AT+DSCET=1\r\n");
+        private static readonly byte[] DisconnectReply = Encoding.ASCII.GetBytes("OK\r\n");
         private readonly IMachine machine;
         private readonly STM32_UART usart;
         private readonly BluePillAht20Port port;
         private string label = "unarmed";
         private bool armed, seen, dropLink, initialHigh;
-        private int generation, position, replyBytes;
+        private int generation, position, replyBytes, edgeAfter;
+        private byte[] command, reply;
     }
 }

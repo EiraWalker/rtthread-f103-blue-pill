@@ -2,6 +2,7 @@
 #include <rtthread.h>
 #include <finsh.h>
 #include "auth_protocol.h"
+#include "dx32_ble.h"
 #include "local_console.h"
 #include "secure_transport.h"
 
@@ -99,6 +100,18 @@ static int ble(int argc, char **argv)
         rt_kprintf("ble: key and MSH settings require local USB/UART\n");
         return -RT_EPERM;
     }
+    if (argc == 2 && rt_strcmp(argv[1], "profile") == 0)
+    {
+        char hex[BLUEPILL_DX32_MANUFACTURER_HEX_SIZE];
+        result = bluepill_dx32_read_manufacturer(hex);
+        if (!bp_console_is_local())
+            return -RT_EPERM;
+        if (result == RT_EOK)
+            rt_kprintf("@PROFILE1 MFG %s\n", hex[0] ? hex : "none");
+        else
+            rt_kprintf("@PROFILE1 MFG %s\n", result == -RT_EBUSY ? "busy" : "error");
+        return result;
+    }
     if (argc == 3 && rt_strcmp(argv[1], "key") == 0)
     {
         if (rt_strcmp(argv[2], "status") == 0)
@@ -109,6 +122,17 @@ static int ble(int argc, char **argv)
         }
         if (rt_strcmp(argv[2], "set") == 0)
             result = read_key();
+        else if (rt_strcmp(argv[2], "provision") == 0)
+        {
+            /* All key-changing commands run on this same FinSH thread. */
+            bp_secure_status(&configured, &enabled, &state);
+            if (configured)
+            {
+                rt_kprintf("ble: key already configured\n");
+                return -RT_EBUSY;
+            }
+            result = read_key();
+        }
         else if (rt_strcmp(argv[2], "erase") == 0)
             result = bp_secure_erase_key();
     }
@@ -122,7 +146,7 @@ static int ble(int argc, char **argv)
     if (result == RT_EOK)
         rt_kprintf("ble: configuration saved\n");
     else
-        rt_kprintf("ble: rejected; use key set|erase|status, msh enable|disable, auth status or disconnect\n");
+        rt_kprintf("ble: rejected; use profile, key set|provision|erase|status, msh enable|disable, auth status or disconnect\n");
     return result;
 }
 MSH_CMD_EXPORT(ble, Manage authenticated BLE MSH);
