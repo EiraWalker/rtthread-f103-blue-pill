@@ -199,6 +199,24 @@ def verify(page, url, transport):
     expect(page.get_by_role('banner').get_by_role('status')).to_have_text('Local')
 
 
+def verify_ble_error_text(page, url):
+    page.expose_function('fakeBpmWrite', lambda _: {'replies': [[0x21]], 'received': []})
+    page.add_init_script(f'({DEVICE})({json.dumps(dict(transport="ble", output=[]))})')
+    page.goto(url, timeout=15000)
+    page.get_by_role('textbox', name='Terminal input').focus()
+    page.keyboard.type('key import-profile')
+    page.keyboard.press('Enter')
+    dialog = page.get_by_role('dialog', name='Key import-profile')
+    dialog.get_by_label('Profile JSON').fill(json.dumps(dict(version=1, name='BLE error fixture', psk=PSK.hex())))
+    dialog.get_by_role('button', name='Confirm').click()
+    rows = page.locator('.xterm-rows')
+    expect(rows).to_contain_text('Key import-profile complete.')
+    page.get_by_role('button', name='Connect BLE').click()
+    page.get_by_role('dialog', name='Connect BLE').get_by_role('button', name='Choose device').click()
+    expect(rows).to_contain_text('Unexpected FFE2 record prefix')
+    expect(page.get_by_role('banner').get_by_role('status')).to_have_text('Local')
+
+
 def run(url):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel='chrome', args=['--mute-audio'])
@@ -215,6 +233,8 @@ def run(url):
                     print(f'PASS: {transport} selected/unselected Ctrl+C and Ctrl+Insert; toolbar Ctrl+C sends one ETX with selection.')
                 finally:
                     context.close()
+            verify_ble_error_text(browser.new_page(), url)
+            print('PASS: malformed BLE handshake preserves the FFE2 terminal diagnostic.')
         finally:
             browser.close()
 

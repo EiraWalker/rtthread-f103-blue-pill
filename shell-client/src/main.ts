@@ -224,6 +224,15 @@ async function end(link: Link, reason = 'Disconnected.') {
   finally { if (!link.opening) { closing = false; if (!active) state('Local'); } }
 }
 
+function connectionError(mode: ConnectionMode, error: unknown): string {
+  if (!(error instanceof Error)) return 'Could not connect.';
+  if (mode.security !== 'bpm1' || mode.medium !== 'BLE') return error.message;
+  // Preserve the direct BLE diagnostics for both a rejected handshake and a
+  // later disconnect, without naming a GATT characteristic inside BPM1.
+  return error.message === 'BPM1 transport disconnected' ? 'BLE transport disconnected' :
+    error.message.replace('BPM1 stream', 'FFE2');
+}
+
 function connect(open: (signal: AbortSignal) => Promise<Transport>, mode: ConnectionMode) {
   if (keyOperation) { print('Finish the current key operation first.'); return; }
   if (active || closing) { print('A link is already opening, active or closing.'); return; }
@@ -286,12 +295,7 @@ function connect(open: (signal: AbortSignal) => Promise<Transport>, mode: Connec
           promptSeen ||= firstPrompt;
           terminal.write(data);
           if (firstPrompt && authenticated) ready();
-        }, (error) => {
-          const message = medium === 'TCP' ? error.message :
-            error.message === 'BPM1 transport disconnected' ? 'BLE transport disconnected' :
-            error.message.replace('BPM1 stream', 'FFE2');
-          void end(link, message);
-        });
+        }, (error) => { void end(link, connectionError(mode, error)); });
         authentication = link.protocol.authenticate(secret.psk, secret.uid);
       } finally { secret.psk.fill(0); }
       const actualUid = await authentication;
@@ -304,7 +308,7 @@ function connect(open: (signal: AbortSignal) => Promise<Transport>, mode: Connec
         link.promptTimeout = setTimeout(() => { void end(link, 'No authenticated MSH prompt; reconnect.'); }, 4000);
       }
     } catch (error) {
-      await end(link, error instanceof Error ? error.message : 'Could not connect.');
+      await end(link, connectionError(mode, error));
     } finally {
       if (link.opening) { link.opening = false; closing = false; state('Local'); }
       focus();
