@@ -11,6 +11,9 @@ Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
 @capacitor/core and @capacitor/android 8.6.3
 Copyright (c) 2017-present Drifty Co.
 
+@capacitor/clipboard 8.0.1
+Copyright 2020-present Ionic (https://ionic.io)
+
 @capacitor-community/bluetooth-le 8.3.0
 Copyright (c) 2021 Capacitor plugin for Bluetooth Low Energy
 

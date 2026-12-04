@@ -31,6 +31,7 @@ shell-client/
 | `@xterm/addon-fit` | 0.11.0 |
 | `@capacitor/core` | 8.6.3 |
 | `@capacitor/android` | 8.6.3 |
+| `@capacitor/clipboard` | 8.0.1 |
 | `@capacitor-community/bluetooth-le` | 8.3.0 |
 | `@capacitor/cli` (dev) | 8.6.3 |
 | `vite` (dev) | 8.4.1 |
@@ -60,6 +61,8 @@ Use Chrome/Edge on HTTPS or localhost for Web Bluetooth, Web Serial and Web Cryp
 - **BLE:** Run `connect ble` or click **Connect BLE**, choose a saved Profile, then choose a compatible peripheral in the device picker. Only authenticated output is displayed and input is enabled after the native MSH prompt. BPM1 does not encrypt traffic. `@AIR` records are isolated and discarded. A bound UID must match the authenticated board. For boards that report all zeros, leave the binding blank: a valid PSK still works, with a warning that the UID is not unique. The firmware controls session inactivity. If it revokes the session without dropping BLE, return to local and reconnect.
 - **Serial:** Run `connect serial` or click **Connect Serial**. Choose a browser port or an attached Android OTG device and approve OS access. The default is 115200, 8N1, no flow control, DTR/RTS off. Some OS/adapter combinations may pulse lines when opening; do not wire them to reset while testing. Unsupported flow-control/line settings are rejected. Press Enter for the board prompt if necessary.
 - **Return to local:** Ctrl+] or **Return to local** closes the physical link without sending Ctrl+] to the device. Detach or link errors also return to `local />`. The touch toolbar offers Ctrl+C, Tab, Esc and arrows.
+- **Copy or interrupt:** With the terminal focused, Ctrl+C copies its selection; without a selection it keeps its normal interrupt behavior. Ctrl+Insert copies the selection or does nothing when there is none. The toolbar's **Ctrl+C** always sends the interrupt, even with text selected. These shortcuts work the same in Local, BLE and Serial Shell and do not override copy in dialogs. Ctrl+Shift+C is not required.
+- **Clipboard availability:** Web copy uses the browser clipboard on HTTPS or localhost; Android uses the native clipboard with a keyboard that delivers these shortcuts. If copying fails, the terminal shows a notice, keeps the selection, and sends no interrupt. Check browser clipboard permissions, or use **Ctrl+C** on the toolbar if you meant to interrupt.
 
 ### Profile manufacturer filter
 
@@ -80,7 +83,7 @@ IndexedDB stores AES-256-GCM ciphertext, authenticated name/UID/manufacturer dat
 
 The v3 credential store does not read or modify earlier databases. Re-import the existing PSK and any previous UID binding. If needed, export the raw PSK in the previous client first (unlock it there only if that version used a password). No board-side key change is required.
 
-For the browser regressions, install Python Playwright and use a local Chrome. Run `npm run build`, then `python tests/browser/manufacturer_filter.py` and `python tests/browser/wired_profile.py`. These tests serve `dist` on temporary loopback ports and use fake chooser/serial devices; neither needs hardware or real credentials.
+For the browser regressions, install Python Playwright and use a local Chrome. Run `npm run build`, then run the scripts in `tests/browser/`: `manufacturer_filter.py`, `wired_profile.py`, `terminal_copy.py`, and `terminal_copy_remote.py`. They serve `dist` on temporary loopback ports and do not need hardware or real credentials. The copy tests use real Chromium and xterm, a mocked Android clipboard bridge endpoint, and simulated BLE and serial devices. They do not replace testing with a physical keyboard in the Android app.
 
 On Web Bluetooth, transient GATT setup failures before notification subscription are retried within one connection deadline, on the device already selected. Authentication failures are not retried. If the board does not appear in the picker, wait for it to advertise and close any other BLE client before selecting it again.
 
@@ -100,6 +103,8 @@ The debug artifact is `android/app/build/outputs/apk/debug/app-debug.apk`. To ru
 ```
 
 A successful build does not establish OTG, radio, or actual board console behavior. Test USB CDC and CH340 separately on Windows Chrome/Edge and Android OTG, then test BLE authentication, `air watch`, Ctrl+C, and disconnect/reconnect with the board.
+
+To verify Android copy, use a hardware keyboard to select and copy a word from the terminal with Ctrl+C and Ctrl+Insert, then paste into another app. With the selection still active, confirm the toolbar **Ctrl+C** sends an interrupt instead of copying. Repeat in Local, BLE and Serial Shell; check the keyboard Ctrl+C also interrupts when no text is selected.
 
 ## Notes
 
