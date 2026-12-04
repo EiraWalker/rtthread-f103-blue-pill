@@ -4,6 +4,9 @@ import { ByteTransport, deadline, exclusiveBackend } from './transport';
 export const TCP_DEFAULT_PORT = 2324;
 const OPEN_MS = 6_000;
 const MAX_CHUNK = 4096;
+// A native read can contain 136 minimum-size BPM1 frames (30 bytes each).
+// Feed smaller slices so valid coalesced input fits the bounded session queue.
+const RECEIVE_SLICE_BYTES = 2048;
 const acquire = exclusiveBackend('Android TCP');
 
 type Connection = { id: string };
@@ -79,7 +82,10 @@ export async function openAndroidTcp(endpoint: TcpEndpoint, signal?: AbortSignal
         }
         const decoded = Uint8Array.from(atob(data), (byte) => byte.charCodeAt(0));
         if (decoded.length > MAX_CHUNK) throw new Error('TCP bridge chunk exceeds its limit');
-        await transport.receive(decoded);
+        for (let offset = 0; offset < decoded.length; offset += RECEIVE_SLICE_BYTES) {
+          transport.ensureOpen();
+          await transport.receive(decoded.subarray(offset, offset + RECEIVE_SLICE_BYTES));
+        }
       }
     } catch {
       if (live) transport.fail(new Error('TCP receive failed'));

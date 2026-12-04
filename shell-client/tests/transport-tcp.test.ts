@@ -132,6 +132,55 @@ it('runs the independent BPM1 vector across TCP, with fragmented and coalesced t
   });
 });
 
+it('verifies a single bridge read of 129 coalesced minimum-size DATA frames before EOF', async () => {
+  vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation((out) => {
+    (out as Uint8Array).set(nc);
+    return out;
+  });
+  const payloads = Uint8Array.from({ length: 129 }, (_, index) => index);
+  const burst = Buffer.concat(Array.from(payloads, (byte, index) => {
+    const signed = Buffer.from('b701110019000000000000000000', 'hex');
+    signed.writeBigUInt64BE(BigInt(index + 1), 5);
+    signed[13] = byte;
+    return Buffer.concat([signed, createHmac('sha256', serverKey).update(signed).digest().subarray(0, 16)]);
+  }));
+  expect(burst).toHaveLength(3870);
+  const chunks: Buffer[] = [];
+  let peerFinished = false;
+  let waiting: ((data: { data: string | null }) => void) | undefined;
+  const native: TcpSocketPlugin = {
+    async open() {}, async close() {},
+    async write({ data }) {
+      const wire = Buffer.from(data, 'base64');
+      if (wire.equals(hello)) chunks.push(challenge);
+      else if (wire.equals(proof)) { chunks.push(done, burst); peerFinished = true; }
+      else throw new Error('Unexpected frame at the socket bridge');
+      if (waiting) {
+        const first = chunks.shift()!;
+        waiting({ data: first.toString('base64') });
+        waiting = undefined;
+      }
+    },
+    async read() {
+      const bytes = chunks.shift();
+      if (bytes) return { data: bytes.toString('base64') };
+      if (peerFinished) return { data: null };
+      return new Promise((resolve) => { waiting = resolve; });
+    },
+  };
+  const invalid = vi.fn();
+  const output: number[] = [];
+  const transport = await openAndroidTcp(tcpEndpoint('127.0.0.1', '2324'), undefined, native);
+  const session = new BpmSession(transport, (bytes) => { output.push(...bytes); }, invalid);
+  try {
+    await session.authenticate(key, uid);
+    await vi.waitFor(() => expect(invalid).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      message: 'TCP peer closed the connection',
+    })));
+    expect(Uint8Array.from(output)).toEqual(payloads);
+  } finally { session.dispose(); await transport.close(); }
+});
+
 it.each(['tag', 'sequence'])('closes TCP without delivering a DATA frame with a bad %s', async (defect) => {
   vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation((out) => {
     (out as Uint8Array).set(nc);
