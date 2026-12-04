@@ -40,7 +40,7 @@ function packetSize(header: Uint8Array): number {
   throw new Error('Invalid BPM1 packet length');
 }
 
-/** FFE2 is one ordered stream. Discard telemetry only at record boundaries. */
+/** BPM1 uses one ordered byte stream. Discard telemetry only at record boundaries. */
 export class BpmRecordParser {
   private readonly buffer = new Uint8Array(MAX_PACKET);
   private length = 0;
@@ -56,15 +56,15 @@ export class BpmRecordParser {
       if (this.length === 0) {
         this.record++;
         this.telemetry = byte === TELEMETRY_PREFIX[0];
-        if (!this.telemetry && byte !== MAGIC) throw new Error('Unexpected FFE2 record prefix');
+        if (!this.telemetry && byte !== MAGIC) throw new Error('Unexpected BPM1 stream record prefix');
       }
       if (this.telemetry) {
         if (this.length < TELEMETRY_PREFIX.length && byte !== TELEMETRY_PREFIX[this.length]) {
-          throw new Error('Invalid FFE2 telemetry prefix');
+          throw new Error('Invalid BPM1 stream telemetry prefix');
         }
         this.length++;
         if (byte === 0x0a) this.length = 0;
-        else if (this.length >= MAX_TELEMETRY) throw new Error('Overlong FFE2 telemetry');
+        else if (this.length >= MAX_TELEMETRY) throw new Error('Overlong BPM1 stream telemetry');
         continue;
       }
       this.buffer[this.length++] = byte;

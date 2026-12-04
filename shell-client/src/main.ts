@@ -273,7 +273,11 @@ function connect(open: () => Promise<Transport>, credential?: CredentialSelectio
           promptSeen ||= firstPrompt;
           terminal.write(data);
           if (firstPrompt && authenticated) ready();
-        }, (error) => { void end(link, error.message); });
+        }, (error) => {
+          const message = error.message === 'BPM1 transport disconnected' ? 'BLE transport disconnected' :
+            error.message.replace('BPM1 stream', 'FFE2');
+          void end(link, message);
+        });
         authentication = link.protocol.authenticate(secret.psk, secret.uid);
       } finally { secret.psk.fill(0); }
       const actualUid = await authentication;

@@ -1,7 +1,6 @@
 import { createHmac, hkdfSync } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BpmSession } from '../src/session';
-import type { Transport } from '../src/transport/transport';
 
 const key = Buffer.from(Array.from({ length: 32 }, (_, i) => i));
 const uid = Buffer.from('101112131415161718191a1b', 'hex');
@@ -18,17 +17,13 @@ const data = (type: number, seq: bigint, payload: Uint8Array, secret: Uint8Array
   return Buffer.concat([signed, mac(secret, signed).subarray(0, 16)]);
 };
 
-class FakeBle implements Transport {
-  readonly kind = 'ble';
-  readonly label = 'Synthetic Blue Pill';
-  readonly id = 'test-only';
+class FakeByteStream {
   readonly writes: Uint8Array[] = [];
   receiver = (_bytes: Uint8Array): void => {};
   disconnect = (_reason?: Error): void => {};
   onWrite?: (packet: Uint8Array) => Promise<void> | void;
   setReceiver(callback: typeof this.receiver): void { this.receiver = callback; }
   setDisconnectHandler(callback: typeof this.disconnect): void { this.disconnect = callback; }
-  async close(): Promise<void> {}
   async write(bytes: Uint8Array): Promise<void> {
     this.writes.push(Uint8Array.from(bytes));
     await this.onWrite?.(bytes);
@@ -36,7 +31,7 @@ class FakeBle implements Transport {
 }
 
 function setup(options: { boardUid?: Buffer; badDone?: boolean; onClientData?: (bytes: Uint8Array) => Promise<void> | void } = {}) {
-  const wire = new FakeBle();
+  const wire = new FakeByteStream();
   const output = vi.fn<(value: Uint8Array) => void>();
   const invalid = vi.fn<(value: Error) => void>();
   const session = new BpmSession(wire, output, invalid);
@@ -155,7 +150,7 @@ it('chunks long input and serializes concurrent sends without interleaving seque
   }
 });
 
-it('sends a paste up to the router limit without dropping the BLE session', async () => {
+it('sends a paste up to the router limit without dropping the session', async () => {
   const { session, wire } = setup();
   try {
     await session.authenticate(key);
@@ -217,7 +212,7 @@ it('ignores stale notifications and write completions after disconnect', async (
 
 it('uses a single handshake deadline even if a transport write does not settle', async () => {
   vi.useFakeTimers();
-  const wire = new FakeBle();
+  const wire = new FakeByteStream();
   const invalid = vi.fn();
   wire.onWrite = () => new Promise<void>(() => {});
   const session = new BpmSession(wire, vi.fn(), invalid);
@@ -250,7 +245,7 @@ it('expires an incomplete record, but has no idle session timer', async () => {
     expect(invalid).not.toHaveBeenCalled();
     wire.receiver(b.subarray(4, 6)); // Dribbling more of the same record must not extend the deadline.
     await vi.advanceTimersByTimeAsync(1_400);
-    expect(invalid).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'Incomplete FFE2 record timed out' }));
+    expect(invalid).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'Incomplete BPM1 stream record timed out' }));
     wire.receiver(b.subarray(6));
     expect(output.mock.calls).not.toContainEqual([Uint8Array.of(0x62)]);
   } finally {

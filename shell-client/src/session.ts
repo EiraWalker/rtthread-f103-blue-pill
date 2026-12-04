@@ -3,7 +3,6 @@ import {
   MAX_PAYLOAD, Packet, verifyDone,
 } from './bpm1';
 import type { BpmPsk, ChallengeReply } from './bpm1';
-import type { Transport } from './transport/transport';
 
 const HANDSHAKE_MS = 5_000;
 const RECORD_MS = 2_000;
@@ -27,7 +26,14 @@ function defer<T>(): Deferred<T> {
 const asError = (reason: unknown) => reason instanceof Error ? reason : new Error('BPM1 session failed');
 const ignore = () => {};
 
-/** One authenticated BLE link. The caller owns physical close and the native prompt gate. */
+/** An open, ordered byte stream. A write settles when the adapter no longer needs the buffer. */
+export interface BpmByteStream {
+  write(bytes: Uint8Array): Promise<void>;
+  setReceiver(callback: (bytes: Uint8Array) => void): void;
+  setDisconnectHandler(callback: (reason?: Error) => void): void;
+}
+
+/** One authenticated session. The caller owns the byte stream and any application prompt gate. */
 export class BpmSession {
   private readonly parser = new BpmRecordParser();
   private readonly incoming: Frame[] = [];
@@ -50,18 +56,17 @@ export class BpmSession {
   private recordDeadline?: number;
 
   constructor(
-    private readonly transport: Transport,
+    private readonly transport: BpmByteStream,
     private readonly onData: (bytes: Uint8Array) => void,
     private readonly onInvalid: (error: Error) => void,
   ) {
-    transport.setDisconnectHandler((reason) => this.invalidate(reason ?? new Error('BLE transport disconnected')));
+    transport.setDisconnectHandler((reason) => this.invalidate(reason ?? new Error('BPM1 transport disconnected')));
     if (!this.closed) transport.setReceiver((bytes) => this.receive(bytes));
   }
 
   authenticate(psk: Uint8Array, expectedUid?: string): Promise<string> {
     if (this.closed) return Promise.reject(this.closed);
     if (this.auth || this.keys) return Promise.reject(new Error('BPM1 authentication already started'));
-    if (this.transport.kind !== 'ble') return Promise.reject(new Error('BPM1 requires a BLE transport'));
     if (psk.length !== 32) return Promise.reject(new Error('BPM1 PSK must contain 32 bytes'));
     if (expectedUid !== undefined && !/^[0-9a-f]{24}$/i.test(expectedUid)) {
       return Promise.reject(new Error('Expected board UID must contain 24 hex digits'));
@@ -155,7 +160,7 @@ export class BpmSession {
         const response = this.response;
         if (response?.dispatched && response.type === type) {
           this.response = undefined;
-          // DONE and the first DATA record may share a notification. Queue now,
+          // DONE and the first DATA record may share one receive chunk. Queue now,
           // but drain only after verified DONE publishes the directional keys.
           this.canQueueServerData = type === Packet.done;
           response.resolve(packet);
@@ -171,7 +176,7 @@ export class BpmSession {
         this.recordDeadline = undefined;
         if (this.parser.pendingRecordId !== undefined) {
           this.recordDeadline = now + RECORD_MS;
-          this.recordTimer = setTimeout(() => this.invalidate(new Error('Incomplete FFE2 record timed out')), RECORD_MS);
+          this.recordTimer = setTimeout(() => this.invalidate(new Error('Incomplete BPM1 stream record timed out')), RECORD_MS);
         }
       }
       if (this.keys) void this.drainRx();
@@ -272,7 +277,7 @@ export class BpmSession {
     if (this.closed) throw this.closed;
     const now = performance.now();
     if (this.handshakeDeadline !== undefined && now >= this.handshakeDeadline) throw new Error('BPM1 handshake timed out');
-    if (this.recordDeadline !== undefined && now >= this.recordDeadline) throw new Error('Incomplete FFE2 record timed out');
+    if (this.recordDeadline !== undefined && now >= this.recordDeadline) throw new Error('Incomplete BPM1 stream record timed out');
   }
 
   private invalidate(error: Error): void {
