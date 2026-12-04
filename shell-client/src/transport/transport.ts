@@ -1,10 +1,13 @@
+/** Pull adapters wait for asynchronous consumers; push adapters can ignore the result. */
+export type ByteReceiver = (bytes: Uint8Array) => void | Promise<void>;
+
 export interface Transport {
-  readonly kind: 'ble' | 'serial';
+  readonly kind: 'ble' | 'serial' | 'tcp';
   readonly label: string;
   readonly id: string;
   write(bytes: Uint8Array, sensitive?: boolean): Promise<void>;
   close(): Promise<void>;
-  setReceiver(callback: (bytes: Uint8Array) => void): void;
+  setReceiver(callback: ByteReceiver): void;
   setDisconnectHandler(callback: (reason?: Error) => void): void;
 }
 
@@ -52,7 +55,7 @@ interface PendingWrite {
 
 /** One lifetime. Adapters own their resource and must never reuse this instance. */
 export class ByteTransport implements Transport {
-  #receiver?: (bytes: Uint8Array) => void;
+  #receiver?: ByteReceiver;
   #onDisconnect?: (reason?: Error) => void;
   #early: Uint8Array[] = [];
   #earlyBytes = 0;
@@ -71,16 +74,19 @@ export class ByteTransport implements Transport {
     readonly id: string,
     private readonly send: (bytes: Uint8Array) => Promise<void>,
     private readonly release: () => Promise<void>,
+    private readonly startReceive?: () => void,
   ) {}
 
   ensureOpen(): void {
     if (this.#terminal) throw this.#terminal;
   }
 
-  receive(bytes: Uint8Array): void {
+  receive(bytes: Uint8Array): void | Promise<void> {
     if (this.#terminal || bytes.length === 0) return;
     if (this.#receiver) {
-      try { this.#receiver(bytes.slice()); } catch (cause) { this.fail(cause); }
+      try {
+        return this.#receiver(bytes.slice())?.catch((cause: unknown) => this.fail(cause));
+      } catch (cause) { this.fail(cause); }
       return;
     }
     if (this.#earlyBytes + bytes.length > MAX_QUEUE_BYTES || this.#early.length >= MAX_QUEUE_ITEMS) {
@@ -91,13 +97,15 @@ export class ByteTransport implements Transport {
     this.#early.push(bytes.slice());
   }
 
-  setReceiver(callback: (bytes: Uint8Array) => void): void {
+  setReceiver(callback: ByteReceiver): void {
     if (this.#terminal) return;
+    const first = this.#receiver === undefined;
     this.#receiver = callback;
     const early = this.#early;
     this.#early = [];
     this.#earlyBytes = 0;
     for (const bytes of early) this.receive(bytes);
+    if (first && !this.#terminal) this.startReceive?.();
   }
 
   setDisconnectHandler(callback: (reason?: Error) => void): void {

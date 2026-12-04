@@ -29,7 +29,7 @@ const ignore = () => {};
 /** An open, ordered byte stream. A write settles when the adapter no longer needs the buffer. */
 export interface BpmByteStream {
   write(bytes: Uint8Array): Promise<void>;
-  setReceiver(callback: (bytes: Uint8Array) => void): void;
+  setReceiver(callback: (bytes: Uint8Array) => void | Promise<void>): void;
   setDisconnectHandler(callback: (reason?: Error) => void): void;
 }
 
@@ -39,7 +39,7 @@ export class BpmSession {
   private readonly incoming: Frame[] = [];
   private readonly outgoing: (Deferred<void> & { bytes: Uint8Array })[] = [];
   private txBytes = 0;
-  private rxBusy = false;
+  private rxWork?: Promise<void>;
   private txBusy = false;
   private canQueueServerData = false;
   private keys?: DirectionKeys;
@@ -149,7 +149,7 @@ export class BpmSession {
     return packet;
   }
 
-  private receive(bytes: Uint8Array): void {
+  private receive(bytes: Uint8Array): void | Promise<void> {
     if (this.closed || bytes.length === 0) return;
     try {
       this.assertLive();
@@ -179,17 +179,25 @@ export class BpmSession {
           this.recordTimer = setTimeout(() => this.invalidate(new Error('Incomplete BPM1 stream record timed out')), RECORD_MS);
         }
       }
-      if (this.keys) void this.drainRx();
+      if (this.keys) return this.drainRx();
+      if (this.incoming.length) {
+        // DATA can follow DONE in the same chunk, before its proof settles.
+        // A pull adapter must wait for it without blocking the write side.
+        return this.auth?.promise.then(() => this.drainRx(), ignore);
+      }
     } catch (reason) {
       this.invalidate(asError(reason));
     }
   }
 
-  private async drainRx(): Promise<void> {
-    if (this.rxBusy || !this.keys) return;
-    this.rxBusy = true;
+  private drainRx(): Promise<void> | undefined {
+    if (!this.keys || !this.incoming.length) return;
+    const key = this.keys.s2c;
+    return this.rxWork ??= Promise.resolve().then(() => this.verifyIncoming(key));
+  }
+
+  private async verifyIncoming(key: CryptoKey): Promise<void> {
     try {
-      const key = this.keys.s2c;
       while (!this.closed && this.incoming.length) {
         this.assertLive();
         const packet = this.incoming.shift()!;
@@ -209,7 +217,7 @@ export class BpmSession {
     } catch (reason) {
       this.invalidate(asError(reason));
     } finally {
-      this.rxBusy = false;
+      this.rxWork = undefined;
     }
   }
 

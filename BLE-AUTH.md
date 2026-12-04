@@ -22,7 +22,9 @@ The interactive client has no local session inactivity timer. The firmware contr
 
 ## Wire format
 
-All lengths and integer fields are **big-endian**, except the UID representation described below. All sizes are bytes. The common header is `B7 | 01 | TYPE:u8 | BODY_LEN:u16`, where `BODY_LEN` includes the tag if present. Accepted packet size is at most **93 bytes**. GATT/serial reads and notifications can split packets at any offset; buffer exact lengths. There are no text separators inside binary MSH packets.
+The same records can pass through a transparent TCP gateway without changing the handshake or session. The gateway only forwards the ordered byte stream and does not receive the PSK. See [the Android TCP client](shell-client/README.md#tcp-tunnel).
+
+All lengths and integer fields are **big-endian**, except the UID representation described below. All sizes are bytes. The common header is `B7 | 01 | TYPE:u8 | BODY_LEN:u16`, where `BODY_LEN` includes the tag if present. Accepted packet size is at most **93 bytes**. GATT notifications and serial or TCP reads can split or coalesce packets at any offset; buffer exact lengths. There are no text separators inside binary MSH packets.
 
 | TYPE | Direction | Body (bytes) | BODY_LEN |
 |---|---|---|---:|

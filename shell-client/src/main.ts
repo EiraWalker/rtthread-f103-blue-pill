@@ -7,10 +7,11 @@ import { MshPrompt, TerminalRouter } from './terminal-router';
 import type { RemoteInput } from './terminal-router';
 import { createTerminal, safeText } from './terminal';
 import { ask, reveal } from './dialogs';
-import { capabilities, defaultSerialSettings, devices, openBle, openSerial, serialPortChoices } from './transport';
+import { capabilities, defaultSerialSettings, devices, openBle, openSerial, openTcp, serialPortChoices } from './transport';
 import type { SerialSettings } from './transport';
 import { deadline } from './transport/transport';
 import type { Transport } from './transport/transport';
+import { tcpEndpoint, TCP_DEFAULT_PORT } from './transport/tcp-android';
 import { askBleProfile, askNewBleProfile, BLE_USAGE, manufacturerOverride } from './ble-profile-dialog';
 import { WiredProfile, WiredProfileError } from './wired-profile';
 import './style.css';
@@ -20,6 +21,7 @@ const CREDENTIAL_READ_MS = 5_000;
 const node = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const status = node<HTMLOutputElement>('#status');
 const bleButton = node<HTMLButtonElement>('#ble');
+const tcpButton = node<HTMLButtonElement>('#tcp');
 const serialButton = node<HTMLButtonElement>('#serial');
 const returnButton = node<HTMLButtonElement>('#disconnect');
 const keyButton = node<HTMLButtonElement>('#key');
@@ -35,7 +37,11 @@ let keyOperation = false;
 let active: Link | undefined;
 let closing = false;
 
+type ConnectionMode = { security: 'raw-serial' } |
+  { security: 'bpm1'; medium: 'BLE' | 'TCP'; credential: CredentialSelection };
+
 interface Link {
+  abort: AbortController;
   opening: boolean;
   transport?: Transport;
   protocol?: BpmSession;
@@ -54,6 +60,8 @@ function updateControls() {
   const support = capabilities();
   const busy = Boolean(active) || closing || keyOperation;
   bleButton.disabled = busy || !support.ble;
+  tcpButton.disabled = busy || !support.tcp;
+  tcpButton.title = support.tcp ? '' : 'Raw TCP is only available in the Android app.';
   serialButton.disabled = busy || !support.serial;
   returnButton.disabled = !active;
   keyButton.disabled = busy;
@@ -204,6 +212,7 @@ async function pairBleProfile(name?: string) {
 async function end(link: Link, reason = 'Disconnected.') {
   if (active !== link) return;
   active = undefined; closing = true;
+  link.abort.abort();
   state('Returning to local');
   clearTimeout(link.promptTimeout);
   link.protocol?.dispose();
@@ -215,47 +224,51 @@ async function end(link: Link, reason = 'Disconnected.') {
   finally { if (!link.opening) { closing = false; if (!active) state('Local'); } }
 }
 
-function connect(open: () => Promise<Transport>, credential?: CredentialSelection) {
+function connect(open: (signal: AbortSignal) => Promise<Transport>, mode: ConnectionMode) {
   if (keyOperation) { print('Finish the current key operation first.'); return; }
   if (active || closing) { print('A link is already opening, active or closing.'); return; }
-  const link: Link = { opening: true };
+  const link: Link = { opening: true, abort: new AbortController() };
   active = link;
   router.connecting();
-  state(credential !== undefined ? 'Choosing BLE' : 'Choosing Serial');
+  state(mode.security === 'raw-serial' ? 'Choosing Serial' : mode.medium === 'BLE' ? 'Choosing BLE' : 'Opening TCP');
   return (async () => {
     try {
-      const transport = await open();
+      const transport = await open(link.abort.signal);
       if (active !== link) { await transport.close(); return; }
       link.opening = false;
       link.transport = transport;
+      const kind = mode.security === 'raw-serial' ? 'serial' : mode.medium === 'BLE' ? 'ble' : 'tcp';
+      if (transport.kind !== kind) throw new Error('Unexpected transport for this connection');
       const input: RemoteInput = {
-        send: (data) => link.protocol ? link.protocol.send(data) : transport.write(data),
+        send: (data) => mode.security === 'raw-serial' ? transport.write(data) :
+          link.protocol?.send(data) ?? Promise.reject(new Error('BPM1 session is not ready')),
         close: () => { void end(link); },
         fail: (error) => { void end(link, error instanceof Error ? error.message : 'Remote write failed.'); },
       };
       transport.setDisconnectHandler((error) => { void end(link, error?.message ?? 'Physical connection closed.'); });
       if (active !== link) return;
-      router.attach(input, credential === undefined);
-      if (credential === undefined) {
+      router.attach(input, mode.security === 'raw-serial');
+      if (mode.security === 'raw-serial') {
         print(`Serial open: ${transport.label}. Raw local console; press Enter for a prompt.`);
         state('Serial · raw');
         transport.setReceiver((data) => { if (active === link) terminal.write(data); });
         return;
       }
+      const { medium, credential } = mode;
       let authenticated = false;
       let zeroUid = false;
       const prompt = new MshPrompt();
       const ready = () => {
         clearTimeout(link.promptTimeout);
         router.enable(input);
-        state(zeroUid ? 'BLE · MSH · UID all zeros (not unique)' : 'BLE · MSH');
+        state(`${medium} · MSH${zeroUid ? ' · UID all zeros (not unique)' : ''}`);
       };
       let promptSeen = false;
-      state('BLE · reading credential');
+      state(`${medium} · reading credential`);
       const read = vault.load(credential.name, credential.revision);
       let secret: Awaited<typeof read>;
       try {
-        secret = await deadline(read, CREDENTIAL_READ_MS, 'Read local BLE credential');
+        secret = await deadline(read, CREDENTIAL_READ_MS, `Read local ${medium} credential`);
       } catch (error) {
         // IndexedDB/Web Crypto work may settle after the deadline. Discard any
         // plaintext it returns without letting it start a new authentication.
@@ -265,8 +278,8 @@ function connect(open: () => Promise<Transport>, credential?: CredentialSelectio
       let authentication: Promise<string>;
       try {
         if (active !== link) return;
-        state('BLE · authenticating');
-        print('BLE link open. Authenticating BPM1 (no encryption).');
+        state(`${medium} · authenticating`);
+        print(`${medium} link open. Authenticating BPM1 (no encryption).`);
         link.protocol = new BpmSession(transport, (data) => {
           if (active !== link) return;
           const firstPrompt = !promptSeen && prompt.observe(data);
@@ -274,7 +287,8 @@ function connect(open: () => Promise<Transport>, credential?: CredentialSelectio
           terminal.write(data);
           if (firstPrompt && authenticated) ready();
         }, (error) => {
-          const message = error.message === 'BPM1 transport disconnected' ? 'BLE transport disconnected' :
+          const message = medium === 'TCP' ? error.message :
+            error.message === 'BPM1 transport disconnected' ? 'BLE transport disconnected' :
             error.message.replace('BPM1 stream', 'FFE2');
           void end(link, message);
         });
@@ -286,7 +300,7 @@ function connect(open: () => Promise<Transport>, credential?: CredentialSelectio
       zeroUid = /^0{24}$/.test(actualUid);
       if (promptSeen) ready();
       else {
-        state('BLE · awaiting MSH');
+        state(`${medium} · awaiting MSH`);
         link.promptTimeout = setTimeout(() => { void end(link, 'No authenticated MSH prompt; reconnect.'); }, 4000);
       }
     } catch (error) {
@@ -309,7 +323,35 @@ async function bleDialog(override?: boolean) {
       print('No saved Profiles. Use Keys → import or import-profile first.');
       return;
     }
-    await askBleProfile(credentials, 'connect', (profile, filter) => connect(() => openBle(filter), profile), override);
+    await askBleProfile(credentials, 'connect', (profile, filter) => connect(() => openBle(filter), { security: 'bpm1', medium: 'BLE', credential: profile }), override);
+  } catch {
+    print('Could not read local credentials.');
+  } finally { focus(); }
+}
+
+async function tcpDialog() {
+  if (!capabilities().tcp) { print('Raw TCP is only available in the Android app.'); return; }
+  if (active || closing || keyOperation) return;
+  const lifetime = pageLifetime;
+  try {
+    const profiles = await deadline(vault.listForConnection(), CREDENTIAL_READ_MS, 'Read Profiles');
+    if (lifetime !== pageLifetime || document.hidden || active || closing || keyOperation) return;
+    if (!profiles.length) { print('No saved Profiles. Use Keys → import or import-profile first.'); return; }
+    await ask('Connect TCP', [
+      { name: 'host', label: 'Host name or IP address', maxLength: 253 },
+      { name: 'port', label: 'TCP port', value: String(TCP_DEFAULT_PORT), maxLength: 5 },
+      { name: 'profile', label: 'Profile', options: [{ value: '', label: 'Choose a Profile' },
+        ...profiles.map(({ name }) => name)] },
+    ], (data) => {
+      const credential = profiles.find(({ name }) => name === data.profile);
+      if (!credential) return;
+      try {
+        const endpoint = tcpEndpoint(data.host ?? '', data.port ?? '');
+        return connect((signal) => openTcp(endpoint, signal), { security: 'bpm1', medium: 'TCP', credential });
+      } catch (error) {
+        print(error instanceof Error ? error.message : 'Invalid TCP endpoint.');
+      }
+    }, 'Use the ESP bridge’s tailnet address. BPM1 authenticates the board but does not encrypt traffic.', 'Connect');
   } catch {
     print('Could not read local credentials.');
   } finally { focus(); }
@@ -346,13 +388,13 @@ async function chooseSerial<T>(heading: string, action: (settings: SerialSetting
 
 async function serialDialog() {
   if (!capabilities().serial || active || closing || keyOperation) return;
-  await chooseSerial('Serial settings', (settings) => connect(() => openSerial(settings))).finally(focus);
+  await chooseSerial('Serial settings', (settings) => connect(() => openSerial(settings), { security: 'raw-serial' })).finally(focus);
 }
 
 const commands: Record<string, LocalCommand> = {
   status: { usage: 'status', description: 'Show current mode and transports', run: () => {
     const support = capabilities();
-    print(`${status.value}; BLE ${support.ble ? 'available' : 'unavailable'}; Serial ${support.serial ? 'available' : 'unavailable'}`);
+    print(`${status.value}; BLE ${support.ble ? 'available' : 'unavailable'}; Serial ${support.serial ? 'available' : 'unavailable'}; TCP ${support.tcp ? 'available' : 'unavailable'}`);
   } },
   devices: { usage: 'devices', description: 'List known or attached devices; connect opens the system picker', run: async () => {
     if (pairingAbort) return;
@@ -361,6 +403,10 @@ const commands: Record<string, LocalCommand> = {
     else print('No authorized or attached devices. Use a connect command to select one.');
   } },
   'connect ble': { usage: BLE_USAGE, description: 'Choose a Profile and BLE device', run: (args) => bleDialog(manufacturerOverride(args)) },
+  'connect tcp': { usage: 'connect tcp', description: 'Enter a TCP host and port and choose a Profile', run: (args) => {
+    if (args.length) throw new Error('connect tcp (enter host, port and Profile in the dialog)');
+    return tcpDialog();
+  } },
   'connect serial': { usage: 'connect serial', description: 'Set serial parameters and choose a port', run: async () => { await serialDialog(); } },
   disconnect: { usage: 'disconnect', description: 'Return to local (Ctrl+] from remote)', run: () => { if (active) return end(active); print('Already local.'); } },
   'key list': { usage: 'key list', description: 'List names and optional bound board UIDs', run: async () => {
@@ -392,6 +438,7 @@ for (const [action, description] of Object.entries(keyDescriptions) as [KeyActio
 const local = new LocalShell((text) => terminal.write(text), () => terminal.reset(), commands);
 const router = new TerminalRouter(local);
 bleButton.onclick = () => { void bleDialog(); };
+tcpButton.onclick = () => { void tcpDialog(); };
 serialButton.onclick = () => { void serialDialog(); };
 returnButton.onclick = () => { if (active) void end(active); focus(); };
 keyButton.onclick = () => { if (!keyOperation && !active && !closing) void ask('Local credentials',

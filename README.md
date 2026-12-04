@@ -12,7 +12,7 @@ Unless otherwise noted, original code and documentation for this project are lic
 
 **BPM** stands for **Blue Pill Messaging Protocol**. **BPM1** denotes version 1 of BPM, the authenticated messaging protocol currently carried over the DX32 BLE/UART byte stream. The protocol name is independent of any particular application (including humidifier control); BPM1 authenticates traffic but does not encrypt it.
 
-See [BLE-AUTH.md](BLE-AUTH.md) for the protocol specification. [shell-client](shell-client/) is the general-purpose Web/Android BLE Shell client, not an application-specific controller.
+See [BLE-AUTH.md](BLE-AUTH.md) for the protocol specification. [shell-client](shell-client/) is the general-purpose Shell client for Web and Android. Android additionally supports [BPM1 over a TCP tunnel](shell-client/README.md#tcp-tunnel).
 
 ## Repository layout
 
